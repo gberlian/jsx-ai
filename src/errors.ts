@@ -39,6 +39,101 @@ export class HttpError extends JsxAiError {
   }
 }
 
+/** Provider HTTP failures retain the same stable HTTP_ERROR code as HttpError. */
+export class RateLimitError extends HttpError {
+  constructor(label: string, status: number, body: string) {
+    super(label, status, body);
+    this.name = "RateLimitError";
+  }
+}
+
+export class OverloadedError extends HttpError {
+  constructor(label: string, status: number, body: string) {
+    super(label, status, body);
+    this.name = "OverloadedError";
+  }
+}
+
+export class InvalidRequestError extends HttpError {
+  constructor(label: string, status: number, body: string) {
+    super(label, status, body);
+    this.name = "InvalidRequestError";
+  }
+}
+
+export class ContextLengthError extends HttpError {
+  constructor(label: string, status: number, body: string) {
+    super(label, status, body);
+    this.name = "ContextLengthError";
+  }
+}
+
+/** Map the error JSON dialects of OpenAI, Anthropic, and Gemini without
+ * changing the existing HTTP_ERROR code or masking status/body details. */
+export function providerHttpError(
+  label: string,
+  status: number,
+  body: string,
+): HttpError {
+  let code = "";
+  let message = "";
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (parsed && typeof parsed === "object") {
+      const envelope = parsed as Record<string, unknown>;
+      const detail =
+        envelope.error && typeof envelope.error === "object"
+          ? (envelope.error as Record<string, unknown>)
+          : envelope;
+      code = [detail.type, detail.code, detail.status]
+        .filter((value): value is string => typeof value === "string")
+        .join(" ").toLowerCase();
+      message = typeof detail.message === "string"
+        ? detail.message.toLowerCase()
+        : "";
+    }
+  } catch {
+    // An HTML/plain-text error body still carries a usable HTTP status.
+    message = body.toLowerCase();
+  }
+  const context = /context[_ -]?(length|window)|too many tokens|token limit|input (is |was )?too long|prompt (is |was )?too long|maximum context|exceeds.*(context|token)/.test(
+    `${code} ${message}`,
+  );
+  if (context) return new ContextLengthError(label, status, body);
+  if (status === 429 || /rate[_ -]?limit|resource_exhausted/.test(code)) {
+    return new RateLimitError(label, status, body);
+  }
+  if (status === 503 || status === 529 || /overloaded|unavailable/.test(code)) {
+    return new OverloadedError(label, status, body);
+  }
+  if (
+    status === 400 ||
+    status === 413 ||
+    status === 422 ||
+    /invalid[_ -]?request|invalid_argument/.test(code)
+  ) return new InvalidRequestError(label, status, body);
+  return new HttpError(label, status, body);
+}
+
+/** Some SSE protocols surface HTTP-style errors *after* a 200 response. */
+export function providerStreamError(label: string, payload: unknown): HttpError {
+  const root =
+    payload && typeof payload === "object"
+      ? payload as Record<string, unknown>
+      : {};
+  const error =
+    root.error && typeof root.error === "object"
+      ? root.error as Record<string, unknown>
+      : root;
+  const kind = String(error.type ?? error.status ?? error.code ?? "").toLowerCase();
+  const status = typeof error.code === "number" && Number.isInteger(error.code)
+    ? error.code
+    : /rate[_ -]?limit|resource_exhausted/.test(kind) ? 429
+    : /overloaded/.test(kind) ? 529
+    : /unavailable/.test(kind) ? 503 : 400;
+  return providerHttpError(label, status, JSON.stringify(payload));
+}
+
 /** Provider returned a body that could not be decoded as the expected response type. */
 export class ResponseParseError extends JsxAiError {
   constructor(label: string, cause: unknown) {

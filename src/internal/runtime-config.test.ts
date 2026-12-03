@@ -7,11 +7,10 @@ afterEach(() => {
 });
 
 describe("runtime environment config", () => {
-  it("defaults API calls to the API model", () => {
-    expect(resolveRuntimeConfig()).toEqual({
-      runtime: "api",
-      model: "gemini-2.5-flash",
-    });
+  it("requires an explicit model in API runtime", () => {
+    expect(() => resolveRuntimeConfig()).toThrow(
+      "API runtime requires a model",
+    );
   });
 
   it("lets Codex use its own configured model by default", () => {

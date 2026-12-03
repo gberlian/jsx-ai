@@ -1,0 +1,4 @@
+{
+  "url": "https://api.anthropic.com/v1/messages",
+  "streamUrl": "https://api.anthropic.com/v1/messages"
+}

@@ -12,7 +12,6 @@ import type {
 configure({
   timestamps: true,
   maxResultLength: 420,
-  dotEndLabel: false,
 });
 
 export { measure };
@@ -237,12 +236,14 @@ export function createMeasuredLLMCall(
     const current = ++step;
     const response = await trace(
       {
-        label: options.label ?? "Model step",
-        step: current,
-        ...(callOptions?.strategy ? { strategy: callOptions.strategy } : {}),
-        ...(callOptions?.model ? { model: callOptions.model } : {}),
-        ...(options.metadata?.(current, callOptions) ?? {}),
-        result: summarizeResponse,
+        start: () => ({
+          label: options.label ?? "Model step",
+          step: current,
+          ...(callOptions?.strategy ? { strategy: callOptions.strategy } : {}),
+          ...(callOptions?.model ? { model: callOptions.model } : {}),
+          ...(options.metadata?.(current, callOptions) ?? {}),
+        }),
+        end: summarizeResponse,
       },
       () => invoke(tree, callOptions),
     );
@@ -274,10 +275,12 @@ export function createMeasuredToolExecutor<Result, Args extends unknown[] = []>(
   return async (call, ...args) => {
     const result = await trace(
       {
-        label: options.label ?? "Host tool",
-        ...summarizeToolCall(call),
-        ...(options.metadata?.(call, ...args) ?? {}),
-        result:
+        start: () => ({
+          label: options.label ?? "Host tool",
+          ...summarizeToolCall(call),
+          ...(options.metadata?.(call, ...args) ?? {}),
+        }),
+        end:
           options.summarize ??
           ((value: Result) =>
             summarizeToolResult(value as unknown as AgentToolExecutorResult)),
@@ -340,9 +343,8 @@ export interface MeasuredAgentScope {
 
 function agentMeasureDefinition<State>(options: MeasuredAgentOptions<State>) {
   return {
-    ...(options.metadata ?? {}),
-    label: options.label,
-    result:
+    start: () => ({ ...(options.metadata ?? {}), label: options.label }),
+    end:
       options.summarizeResult ??
       ((result: AgentRunResult<State>) =>
         summarizeAgentRun(result, options.summarizeState)),
@@ -381,10 +383,9 @@ export async function measureAgent<State>(
   options: MeasuredAgentOptions<State>,
   run: (scope: MeasuredAgentScope) => Promise<AgentRunResult<State>>,
 ): Promise<AgentRunResult<State>> {
-  return measure.assert(
+  return measure(
     agentMeasureDefinition(options),
-    async (trace: MeasureFn) =>
-      run(createMeasuredAgentScope(trace, options.llm)),
+    () => run(createMeasuredAgentScope(measure, options.llm)),
   );
 }
 
@@ -396,8 +397,7 @@ export async function traceAgent<State>(
 ): Promise<AgentRunResult<State>> {
   const result = await parent(
     agentMeasureDefinition(options),
-    async (trace: MeasureFn) =>
-      run(createMeasuredAgentScope(trace, options.llm)),
+    () => run(createMeasuredAgentScope(parent, options.llm)),
   );
   if (result === null) {
     throw new Error(`${options.label} failed; inspect the measure-fn trace.`);

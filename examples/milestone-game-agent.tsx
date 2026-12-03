@@ -673,13 +673,16 @@ const totalUsage: AgentUsage = {
 };
 const reports: MilestoneReport[] = [];
 
-const run = await measure.assert(
+const run = await measure(
   {
-    label: "Milestone game run",
-    model: MODEL,
-    strategy: STRATEGY,
+    start: () => ({
+      label: "Milestone game run",
+      model: MODEL,
+      strategy: STRATEGY,
+    }),
   },
-  async (trace: MeasureFn) => {
+  async () => {
+    const trace: MeasureFn = measure;
     const { plan, result: planningResult } = await planGame(trace);
     addUsage(totalUsage, planningResult.usage);
     printPlan(plan);

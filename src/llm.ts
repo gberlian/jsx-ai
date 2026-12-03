@@ -98,6 +98,8 @@ export interface PromptEvent {
     inputTokens: number;
     outputTokens: number;
     thinkingTokens?: number;
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
   };
   durationMs: number;
   error?: string;
@@ -369,10 +371,10 @@ export async function callLLM(
     (total, message) => total + (message.attachments?.length ?? 0),
     0,
   );
-  if (imageAttachmentCount > 0) {
+  if (imageAttachmentCount > 0 && resolveProvider(config.model ?? "", options?.provider ?? extracted.providerOverride).name !== "anthropic") {
     throw new JsxAiError(
       "INVALID_ARGUMENT",
-      `API runtime does not yet support canonical image attachments (${imageAttachmentCount} present). Use runtime="codex" for multimodal agent history.`,
+      `API runtime supports canonical image attachments only for Anthropic models (${imageAttachmentCount} present). Use runtime="codex" for multimodal agent history.`,
     );
   }
 

@@ -1,0 +1,15 @@
+{
+  "model": "gpt-4o-mini",
+  "temperature": 0.2,
+  "max_tokens": 128,
+  "messages": [
+    {
+      "role": "system",
+      "content": "Be concise."
+    },
+    {
+      "role": "user",
+      "content": "Say whether the record is ready."
+    }
+  ]
+}

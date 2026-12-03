@@ -1,0 +1,81 @@
+{
+  "generationConfig": {
+    "temperature": 0.2,
+    "maxOutputTokens": 128
+  },
+  "systemInstruction": {
+    "parts": [
+      {
+        "text": "Find the item. Call lookup_item when necessary."
+      }
+    ]
+  },
+  "tools": [
+    {
+      "functionDeclarations": [
+        {
+          "name": "lookup_item",
+          "description": "Look up an item by key",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "item": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "item"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "toolConfig": {
+    "functionCallingConfig": {
+      "mode": "AUTO"
+    }
+  },
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "Look up docs."
+        }
+      ]
+    },
+    {
+      "role": "model",
+      "parts": [
+        {
+          "functionCall": {
+            "id": "call_docs",
+            "name": "lookup_item",
+            "args": {
+              "item": "docs"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        {
+          "functionResponse": {
+            "id": "call_docs",
+            "name": "lookup_item",
+            "response": {
+              "title": "Docs"
+            }
+          }
+        },
+        {
+          "text": "Summarize."
+        }
+      ]
+    }
+  ]
+}

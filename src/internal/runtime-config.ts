@@ -13,8 +13,6 @@ export interface ResolvedRuntimeConfig {
   model?: string;
 }
 
-const DEFAULT_API_MODEL = "gemini-2.5-flash";
-
 function nonEmptyEnv(
   name: "JSX_AI_RUNTIME" | "JSX_AI_MODEL",
 ): string | undefined {
@@ -45,7 +43,12 @@ export function resolveRuntimeConfig(
   const model =
     input.model ??
     modelFromEnvironment() ??
-    promptModel ??
-    (runtime === "api" ? DEFAULT_API_MODEL : undefined);
+    promptModel;
+  if (runtime === "api" && !model) {
+    throw new JsxAiError(
+      "INVALID_ARGUMENT",
+      'API runtime requires a model. Set JSX_AI_MODEL, <prompt model="...">, or callOptions.model.',
+    );
+  }
   return model ? { runtime, model } : { runtime };
 }

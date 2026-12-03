@@ -1,0 +1,61 @@
+{
+  "model": "gpt-4o-mini",
+  "temperature": 0.2,
+  "max_tokens": 128,
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "lookup_item",
+        "description": "Look up an item by key",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "item": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "item"
+          ],
+          "additionalProperties": false
+        }
+      }
+    }
+  ],
+  "tool_choice": "auto",
+  "messages": [
+    {
+      "role": "system",
+      "content": "Find the item. Call lookup_item when necessary."
+    },
+    {
+      "role": "user",
+      "content": "Look up docs."
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_docs",
+          "type": "function",
+          "function": {
+            "name": "lookup_item",
+            "arguments": "{\"item\":\"docs\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_docs",
+      "content": "{\"title\":\"Docs\"}"
+    },
+    {
+      "role": "user",
+      "content": "Summarize."
+    }
+  ]
+}

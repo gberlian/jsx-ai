@@ -29,10 +29,10 @@ let firstChunkAt: number | undefined;
 let chunks = 0;
 let characters = 0;
 
-const summary = await measure.assert(
+const summary = await measure(
   {
-    label: "streamLLM text generation",
-    result: (value: StreamSummary) => value,
+    start: () => "streamLLM text generation",
+    end: (value: StreamSummary) => value,
   },
   async () => {
     process.stdout.write("assistant> ");

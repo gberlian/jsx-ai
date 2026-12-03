@@ -1,0 +1,7 @@
+{
+  "status": 429,
+  "chunks": [
+    "event: message\ndata: {\"id\":\"chunk_fixture\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Partial\"},\"finish_reason\":null}]}\n\n",
+    "event: error\ndata: {\"error\":{\"message\":\"Rate limit reached\",\"type\":\"rate_limit_error\",\"code\":\"rate_limit_exceeded\"}}\n\n"
+  ]
+}

@@ -40,6 +40,10 @@ export type {
 export {
   JsxAiError,
   HttpError,
+  RateLimitError,
+  OverloadedError,
+  InvalidRequestError,
+  ContextLengthError,
   ResponseParseError,
   RequestTimeoutError,
   TransportError,

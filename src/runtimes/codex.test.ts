@@ -14,6 +14,11 @@ import { callCodexRuntime, type CodexRuntimeOptions } from "./codex";
 
 interface FakeTurn {
   response?: string;
+  nativeCalls?: readonly {
+    name: string;
+    args: Record<string, unknown>;
+    id?: string;
+  }[];
   deltas?: readonly string[];
   progress?: string;
   items?: readonly Record<string, unknown>[];
@@ -42,6 +47,13 @@ class FakeAppServerProcess extends EventEmitter {
   signalCode: NodeJS.Signals | null = null;
   private turn = 0;
   private thread = 0;
+  private nextToolRequest = 1000;
+  private readonly pendingTools = new Map<number, {
+    threadId: string;
+    turnId: string;
+    item: Record<string, unknown>;
+    resume: () => void;
+  }>();
 
   constructor(private readonly options: FakeServerOptions) {
     super();
@@ -75,6 +87,27 @@ class FakeAppServerProcess extends EventEmitter {
     };
     this.requests.push(message);
 
+    if (typeof message.id === "number" && !message.method) {
+      const pending = this.pendingTools.get(message.id);
+      if (pending) {
+        this.pendingTools.delete(message.id);
+        this.send({
+          method: "item/completed",
+          params: {
+            threadId: pending.threadId,
+            turnId: pending.turnId,
+            item: {
+              ...pending.item,
+              status: "completed",
+              success: (message as { result?: { success?: boolean } }).result?.success ?? false,
+            },
+          },
+        });
+        pending.resume();
+      }
+      return;
+    }
+
     if (message.method === "initialize" && typeof message.id === "number") {
       this.send({ id: message.id, result: { codexHome: "C:/fake/.codex" } });
       return;
@@ -101,7 +134,7 @@ class FakeAppServerProcess extends EventEmitter {
     });
     if (config.block) return;
 
-    queueMicrotask(() => {
+    queueMicrotask(async () => {
       this.send({ method: "turn/started", params: { threadId, turnId } });
       if (config.progress) {
         this.send({
@@ -167,26 +200,53 @@ class FakeAppServerProcess extends EventEmitter {
         });
       }
 
-      const response =
-        config.response ?? JSON.stringify({ text: "ok", toolCalls: [] });
-      for (const delta of config.deltas ?? [response]) {
-        this.send({
-          method: "item/agentMessage/delta",
-          params: { threadId, turnId, itemId: `message_${this.turn}`, delta },
+      for (const [index, nativeCall] of (config.nativeCalls ?? []).entries()) {
+        const item = {
+          id: nativeCall.id ?? `call_${threadId}_${turnId}_${index}`,
+          type: "dynamicToolCall",
+          tool: nativeCall.name,
+          arguments: nativeCall.args,
+          status: "inProgress",
+        };
+        this.send({ method: "item/started", params: { threadId, turnId, item } });
+        await new Promise<void>((resume) => {
+          const id = this.nextToolRequest++;
+          this.pendingTools.set(id, { threadId, turnId, item, resume });
+          this.send({
+            id,
+            method: "item/tool/call",
+            params: {
+              threadId,
+              turnId,
+              callId: item.id,
+              tool: nativeCall.name,
+              arguments: nativeCall.args,
+            },
+          });
         });
       }
-      this.send({
-        method: "item/completed",
-        params: {
-          threadId,
-          turnId,
-          item: {
-            id: `message_${this.turn}`,
-            type: "agentMessage",
-            text: response,
+
+      const response = config.response ?? (config.nativeCalls?.length ? "" : "ok");
+      if (response) {
+        for (const delta of config.deltas ?? [response]) {
+          this.send({
+            method: "item/agentMessage/delta",
+            params: { threadId, turnId, itemId: `message_${this.turn}`, delta },
+          });
+        }
+        this.send({
+          method: "item/completed",
+          params: {
+            threadId,
+            turnId,
+            item: {
+              id: `message_${this.turn}`,
+              type: "agentMessage",
+              text: response,
+            },
           },
-        },
-      });
+        });
+      }
       this.send({
         method: "turn/completed",
         params: {
@@ -293,7 +353,7 @@ afterEach(() => {
 });
 
 describe("Codex unified app-server runtime", () => {
-  it("round-trips canonical tools, usage, auth environment, and structured output", async () => {
+  it("round-trips native tools, usage, and auth environment", async () => {
     const capture: LaunchCapture = { children: [] };
     process.env.OPENAI_API_KEY = "must-not-leak";
     process.env.CODEX_API_KEY = "must-not-leak-either";
@@ -301,18 +361,10 @@ describe("Codex unified app-server runtime", () => {
     installFakeServer(
       [
         {
-          response: JSON.stringify({
-            text: "",
-            toolCalls: [
-              {
-                name: "write_file",
-                arguments_json: JSON.stringify({
-                  path: "index.html",
-                  content: "<canvas></canvas>",
-                }),
-              },
-            ],
-          }),
+          nativeCalls: [{
+            name: "write_file",
+            args: { path: "index.html", content: "<canvas></canvas>" },
+          }],
           usage: {
             inputTokens: 120,
             cachedInputTokens: 80,
@@ -337,6 +389,7 @@ describe("Codex unified app-server runtime", () => {
     expect(result.toolCalls[0]?.id).toContain("thread_1");
     expect(result.usage).toEqual({
       inputTokens: 120,
+      cacheReadTokens: 80,
       outputTokens: 25,
       thinkingTokens: 7,
     });
@@ -363,8 +416,18 @@ describe("Codex unified app-server runtime", () => {
       requests.find((request) => request.method === "turn/start")?.params,
     ).toMatchObject({
       threadId: "thread_1",
-      outputSchema: expect.any(Object),
     });
+    const dynamicTools = (requests.find((request) => request.method === "thread/start")?.params as {
+      dynamicTools?: Record<string, unknown>[];
+    })?.dynamicTools ?? [];
+    expect(dynamicTools).toHaveLength(1);
+    expect(dynamicTools[0]).toMatchObject({
+      name: "write_file",
+      inputSchema: { type: "object", required: ["path", "content"] },
+    });
+    expect(dynamicTools[0]?.type).toBeUndefined();
+    expect(requests.filter((request) => request.method === "item/tool/call")).toHaveLength(0);
+    expect(requests.some((request) => request.id === 1000 && !request.method)).toBe(true);
     expect(capture.children[0]?.exitCode).toBe(0);
   });
 
@@ -372,7 +435,7 @@ describe("Codex unified app-server runtime", () => {
     const capture: LaunchCapture = { children: [] };
     process.env.OPENAI_API_KEY = "inherited";
     installFakeServer(
-      [{ response: JSON.stringify({ text: "ok", toolCalls: [] }) }],
+      [{ response: "ok" }],
       capture,
     );
     const codex: CodexRuntimeOptions = {
@@ -440,10 +503,7 @@ describe("Codex unified app-server runtime", () => {
     installFakeServer(
       [
         {
-          response: JSON.stringify({
-            text: "",
-            toolCalls: [{ name: "shell", arguments_json: "{}" }],
-          }),
+          nativeCalls: [{ name: "shell", args: {} }],
         },
       ],
       capture,
@@ -460,7 +520,7 @@ describe("Codex unified app-server runtime", () => {
     const capture: LaunchCapture = { children: [] };
     process.env.JSX_AI_RUNTIME = "codex";
     installFakeServer(
-      [{ response: JSON.stringify({ text: "from env", toolCalls: [] }) }],
+      [{ response: "from env" }],
       capture,
     );
 
@@ -487,10 +547,8 @@ describe("Codex unified app-server runtime", () => {
     installFakeServer(
       [
         {
-          response: JSON.stringify({
-            text: "I will inspect the project.",
-            toolCalls: [{ name: "list_files", arguments_json: "{}" }],
-          }),
+          nativeCalls: [{ name: "list_files", args: {} }],
+          response: "I will inspect the project.",
           progress: "Inspecting the project structure",
           items: [
             {
@@ -510,15 +568,8 @@ describe("Codex unified app-server runtime", () => {
           },
         },
         {
-          response: JSON.stringify({
-            text: "The project is ready.",
-            toolCalls: [
-              {
-                name: "done",
-                arguments_json: JSON.stringify({ summary: "complete" }),
-              },
-            ],
-          }),
+          nativeCalls: [{ name: "done", args: { summary: "complete" } }],
+          response: "The project is ready.",
           usage: {
             inputTokens: 130,
             cachedInputTokens: 90,
@@ -556,7 +607,10 @@ describe("Codex unified app-server runtime", () => {
     expect(turns).toHaveLength(2);
     const firstInput = JSON.stringify(turns[0]?.params);
     const secondInput = JSON.stringify(turns[1]?.params);
-    expect(firstInput).toContain("applicationTools");
+    // The canonical tools are registered once on thread/start, not repeated
+    // as an applicationTools envelope inside every turn input.
+    expect(firstInput).not.toContain("applicationTools");
+    expect(JSON.stringify(requests.find((request) => request.method === "thread/start")?.params)).toContain("dynamicTools");
     expect(firstInput).toContain("Build it");
     expect(secondInput).toContain("index.html");
     expect(secondInput).not.toContain("applicationTools");
@@ -583,27 +637,16 @@ describe("Codex unified app-server runtime", () => {
     installFakeServer(
       [
         {
-          response: JSON.stringify({
-            text: "I will inspect the screenshot.",
-            toolCalls: [{ name: "list_files", arguments_json: "{}" }],
-          }),
+          response: "I will inspect the screenshot.",
+          nativeCalls: [{ name: "list_files", args: {} }],
         },
         {
-          response: JSON.stringify({
-            text: "I saw the screenshot; I need one more text observation.",
-            toolCalls: [{ name: "list_files", arguments_json: "{}" }],
-          }),
+          response: "I saw the screenshot; I need one more text observation.",
+          nativeCalls: [{ name: "list_files", args: {} }],
         },
         {
-          response: JSON.stringify({
-            text: "I can see the running game.",
-            toolCalls: [
-              {
-                name: "done",
-                arguments_json: JSON.stringify({ summary: "seen" }),
-              },
-            ],
-          }),
+          response: "I can see the running game.",
+          nativeCalls: [{ name: "done", args: { summary: "seen" } }],
         },
       ],
       capture,
@@ -672,33 +715,19 @@ describe("Codex unified app-server runtime", () => {
     );
   });
 
-  it("streams assistant text and semantic tool construction while execution stays atomic", async () => {
+  it("streams only assistant text while native tool calls stay atomic", async () => {
     const capture: LaunchCapture = { children: [] };
     process.env.JSX_AI_RUNTIME = "codex";
-    const response = JSON.stringify({
-      text: "I’ll inspect the file, then update it.",
-      toolCalls: [
-        {
-          name: "list_files",
-          arguments_json: JSON.stringify({
-            path: "game.js",
-            content: "SECRET_TOOL_PAYLOAD_123456789",
-          }),
-        },
-      ],
-    });
+    const response = "I’ll inspect the file, then update it.";
     installFakeServer(
-      [
-        {
-          response,
-          deltas: [
-            response.slice(0, 21),
-            response.slice(21, 57),
-            response.slice(57, 93),
-            response.slice(93),
-          ],
-        },
-      ],
+      [{
+        response,
+        nativeCalls: [{
+          name: "list_files",
+          args: { path: "game.js", content: "SECRET_TOOL_PAYLOAD_123456789" },
+        }],
+        deltas: [response.slice(0, 17), response.slice(17)],
+      }],
       capture,
     );
 
@@ -716,17 +745,14 @@ describe("Codex unified app-server runtime", () => {
       },
       maxSteps: 1,
       onEvent: (event) => {
-        if (event.type === "text_delta") {
-          deltas.push(event.delta);
-        }
+        if (event.type === "text_delta") deltas.push(event.delta);
         if (event.type === "tool_progress") {
           expect(executed).toBe(false);
           const tool = event.progress;
           if (tool.type === "tool_detected")
             progress.push(`tool_detected:${tool.name}`);
-          if (tool.type === "field_delta" && tool.path[0] === "content") {
-            progress.push(`content+${tool.delta.length}`);
-          }
+          if (tool.type === "field_delta")
+            progress.push(`field_delta:${tool.path.join(".")}`);
           if (tool.type === "field_ready")
             progress.push(`field_ready:${tool.path.join(".")}`);
           if (tool.type === "tool_ready")
@@ -735,13 +761,14 @@ describe("Codex unified app-server runtime", () => {
       },
     });
 
-    expect(deltas.join("")).toBe("I’ll inspect the file, then update it.");
+    expect(deltas.join("")).toBe(response);
     expect(deltas.join("")).not.toContain("list_files");
     expect(deltas.join("")).not.toContain("SECRET_TOOL_PAYLOAD");
     expect(progress[0]).toBe("tool_detected:list_files");
     expect(progress).toContain("field_ready:path");
-    expect(progress.some((entry) => entry.startsWith("content+"))).toBe(true);
     expect(progress).toContain("field_ready:content");
+    // Native JSON-RPC provides complete argument objects, never partial chunks.
+    expect(progress.some((entry) => entry.startsWith("field_delta:"))).toBe(false);
     expect(progress.at(-1)).toBe("tool_ready:list_files");
     expect(executed).toBe(true);
     expect(result.steps[0]?.response.toolCalls[0]?.name).toBe("list_files");
@@ -751,7 +778,7 @@ describe("Codex unified app-server runtime", () => {
     const capture: LaunchCapture = { children: [] };
     process.env.JSX_AI_RUNTIME = "codex";
     installFakeServer(
-      [{ response: JSON.stringify({ text: "idle", toolCalls: [] }) }],
+      [{ response: "idle" }],
       capture,
     );
 

@@ -1,0 +1,33 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "text": "Looking it up."
+          },
+          {
+            "functionCall": {
+              "id": "call_docs",
+              "name": "lookup_item",
+              "args": {
+                "item": "docs"
+              }
+            },
+            "thoughtSignature": "signature-fixture"
+          }
+        ]
+      },
+      "finishReason": "STOP",
+      "index": 0,
+      "safetyRatings": []
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 12,
+    "candidatesTokenCount": 5,
+    "totalTokenCount": 17,
+    "thoughtsTokenCount": 0
+  }
+}

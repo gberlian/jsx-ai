@@ -86,10 +86,10 @@ console.log(
   `jsx-ai coding example\nruntime/model: resolved by jsx-ai\nrequest: ${userRequest}\n`,
 );
 
-const result = await measure.assert(
+const result = await measure(
   {
-    label: "LLM call",
-    result: summarizeResponse,
+    start: () => "LLM call",
+    end: summarizeResponse,
   },
   () => callLLM(prompt),
 );

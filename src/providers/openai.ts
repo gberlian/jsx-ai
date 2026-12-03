@@ -1,3 +1,5 @@
+import { openAIUsage } from "../internal/openai-usage";
+import { providerStreamError } from "../errors";
 import {
   array,
   number,
@@ -39,17 +41,90 @@ export class OpenAIProvider implements Provider {
     apiKey: string,
   ): ProviderRequest {
     const request = this.buildRequest(prepared, model, apiKey);
-    return { ...request, body: { ...request.body, stream: true } };
+    return { ...request, body: { ...request.body, stream: true, stream_options: { include_usage: true } } };
   }
 
   parseStreamEvent(data: unknown): string {
-    const choice = record(array(record(data)?.choices)[0]);
+    const root = record(data);
+    if (root?.error) throw providerStreamError("openai stream", root);
+    const choice = record(array(root?.choices)[0]);
     const delta = record(choice?.delta);
     return string(delta?.content) ?? "";
   }
 
+  /**
+   * OpenAI streams interleaved deltas keyed by tool_calls[].index. Individual
+   * function.arguments fragments are not JSON until the call has finished.
+   * The final, empty-choices chunk may contain usage when requested.
+   */
+  parseStreamResponse(events: readonly unknown[]): ProviderResponse {
+    let content = "";
+    let finishReason: string | undefined;
+    let usage: unknown;
+    const calls = new Map<number, {
+      id: string;
+      type: "function";
+      function: { name: string; arguments: string };
+    }>();
+
+    for (const event of events) {
+      const root = record(event);
+      if (root?.error) throw providerStreamError("openai stream", root);
+      if (root?.usage) usage = root.usage;
+      if (root?.type === "response.completed") return this.parseResponse(root.response);
+      const choice = record(array(root?.choices)[0]);
+      if (!choice) continue;
+      finishReason = string(choice.finish_reason) ?? finishReason;
+      const delta = record(choice.delta);
+      content += string(delta?.content) ?? "";
+      for (const item of array(delta?.tool_calls)) {
+        const chunk = record(item);
+        const index = number(chunk?.index);
+        if (index === undefined) throw new Error("OpenAI stream tool delta missing index");
+        const current = calls.get(index) ?? {
+          id: "",
+          type: "function" as const,
+          function: { name: "", arguments: "" },
+        };
+        current.id = string(chunk?.id) ?? current.id;
+        const fn = record(chunk?.function);
+        current.function.name += string(fn?.name) ?? "";
+        current.function.arguments += string(fn?.arguments) ?? "";
+        calls.set(index, current);
+      }
+    }
+
+    return this.parseResponse({
+      choices: [{
+        finish_reason: finishReason,
+        message: {
+          role: "assistant",
+          content,
+          tool_calls: [...calls.entries()]
+            .sort(([left], [right]) => left - right)
+            .map(([, call]) => call),
+        },
+      }],
+      ...(usage ? { usage } : {}),
+    });
+  }
+
   parseResponse(data: unknown): ProviderResponse {
     const root = record(data);
+    if (Array.isArray(root?.output)) {
+      const output = array(root.output);
+      const text = output.flatMap(item => array(record(item)?.content))
+        .filter(item => record(item)?.type === "output_text")
+        .map(item => string(record(item)?.text) ?? "").join("");
+      const nativeToolCalls: ToolCall[] = output.flatMap(item => {
+        const call = record(item);
+        if (call?.type !== "function_call") return [];
+        const name = string(call.name);
+        if (!name) throw new Error("OpenAI returned a function tool call without a name");
+        return [{ id: string(call.call_id), name, args: parseJsonObject(string(call.arguments) ?? "{}", `OpenAI tool call ${name} arguments`) }];
+      });
+      return { text, nativeToolCalls, raw: data, finishReason: string(root.status), usage: openAIUsage(root.usage) };
+    }
     const choice = record(array(root?.choices)[0]);
     const message = record(choice?.message);
     const nativeToolCalls: ToolCall[] = [];
@@ -78,12 +153,7 @@ export class OpenAIProvider implements Provider {
       nativeToolCalls,
       raw: data,
       finishReason: string(choice?.finish_reason),
-      usage: usage
-        ? {
-            inputTokens: number(usage.prompt_tokens) ?? 0,
-            outputTokens: number(usage.completion_tokens) ?? 0,
-          }
-        : undefined,
+      usage: openAIUsage(usage),
     };
   }
 

@@ -381,3 +381,12 @@ describe("runAgent", () => {
     expect(receivedTimeout).toBe(12_345);
   });
 });
+
+import { AnthropicProvider as __AP } from "./providers/anthropic";
+describe("cache usage (30 Nov)", () => {
+  test("reads Anthropic cache read and write tokens", () => {
+    const p = new (__AP as any)({ apiKey: "x" });
+    const r = p.parseResponse({ content: [{ type: "text", text: "hi" }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 900, cache_creation_input_tokens: 40 } });
+    expect(r.usage).toEqual({ inputTokens: 10, outputTokens: 2, cacheReadTokens: 900, cacheWriteTokens: 40 });
+  });
+});

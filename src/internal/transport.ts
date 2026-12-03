@@ -4,6 +4,7 @@ import {
   RequestTimeoutError,
   ResponseParseError,
   TransportError,
+  providerHttpError,
 } from "../errors";
 import { abortReason } from "./errors";
 
@@ -152,7 +153,7 @@ async function requestWithRetry<T>(
 
 async function requireOk(response: Response, label: string): Promise<Response> {
   if (response.ok) return response;
-  throw new HttpError(label, response.status, await response.text());
+  throw providerHttpError(label, response.status, await response.text());
 }
 
 export async function requestJson(
@@ -206,10 +207,7 @@ function nextEventBoundary(
   return match ? { index: match.index, length: match[0].length } : undefined;
 }
 
-function parseSseEvent(
-  block: string,
-  extractText: (event: unknown) => string,
-): string | undefined {
+function parseSseEvent(block: string): unknown {
   const payload = ssePayload(block);
   if (payload === undefined || payload === "" || payload === "[DONE]")
     return undefined;
@@ -223,15 +221,13 @@ function parseSseEvent(
       { cause: error },
     );
   }
-  const text = extractText(event);
-  return text || undefined;
+  return event;
 }
 
-/** Parse standards-compliant SSE event blocks, including multi-line data fields and a final unterminated event. */
-export async function* parseSSEStream(
+/** Return decoded JSON SSE payloads while preserving tool/usage events. */
+export async function* parseSSEEvents(
   response: Response,
-  extractText: (event: unknown) => string,
-): AsyncGenerator<string> {
+): AsyncGenerator<unknown> {
   if (!response.body) throw new Error("Streaming response has no body");
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -246,15 +242,26 @@ export async function* parseSSEStream(
     while (boundary) {
       const block = buffer.slice(0, boundary.index);
       buffer = buffer.slice(boundary.index + boundary.length);
-      const text = parseSseEvent(block, extractText);
-      if (text) yield text;
+      const event = parseSseEvent(block);
+      if (event !== undefined) yield event;
       boundary = nextEventBoundary(buffer);
     }
   }
 
   buffer += decoder.decode();
   if (buffer.trim()) {
-    const text = parseSseEvent(buffer, extractText);
+    const event = parseSseEvent(buffer);
+    if (event !== undefined) yield event;
+  }
+}
+
+/** Backward-compatible text iterator over the same SSE decoder. */
+export async function* parseSSEStream(
+  response: Response,
+  extractText: (event: unknown) => string,
+): AsyncGenerator<string> {
+  for await (const event of parseSSEEvents(response)) {
+    const text = extractText(event);
     if (text) yield text;
   }
 }

@@ -1,3 +1,4 @@
+import { JsxAiError } from "../errors";
 import { resolve as resolvePath } from "node:path";
 import {
   addAgentRuntimeCleanup,
@@ -43,7 +44,6 @@ interface CodexAgentSession {
   syncedMessages: readonly ExtractedMessage[];
   contractKey?: string;
   lastResponse?: { text: string; toolCalls: readonly ToolCall[] };
-  requiresResync: boolean;
 }
 
 interface CodexBridgeInput {
@@ -148,6 +148,7 @@ function deltaPromptText(
       : "Continue the same jsx-ai conversation using only the new canonical messages below.",
     "Application tools are exposed through Codex native dynamic tools; use them directly when needed.",
     "You may invoke multiple independent application tools in the same turn.",
+    "Your own built-in shell and file editing run in a read-only sandbox and do not reach the application's workspace: read files, write files and run commands only through the application's dynamic tools.",
     "If a dynamic tool reports that execution is deferred to the host, do not retry it or issue dependent calls in this turn. Finish the turn and wait for the real tool result in the next canonical message.",
     "Tool-result messages are observations from application tools requested previously.",
     "Any local images attached to this turn correspond in order to attachment records in newMessages.",
@@ -221,7 +222,6 @@ async function createCodexAgentSession(
       thread,
       turn: 0,
       syncedMessages: [],
-      requiresResync: false,
     };
   } catch (error) {
     await runtime.close();
@@ -273,7 +273,6 @@ async function restartCodexThread(
   session.syncedMessages = [];
   session.contractKey = undefined;
   session.lastResponse = undefined;
-  session.requiresResync = false;
 }
 
 function messageForCodex(message: ExtractedMessage): JsonObject {
@@ -326,10 +325,10 @@ function dynamicToolForCodex(
   tool: ExtractedPrompt["tools"][number],
 ): CodexDynamicToolSpec {
   return {
-    type: "function",
     name: tool.name,
     description: tool.description,
     inputSchema: jsonSchemaToJson(tool.parameters),
+    deferLoading: false,
   };
 }
 
@@ -343,7 +342,7 @@ function canonicalPayload(prompt: ExtractedPrompt): JsonObject {
 function canonicalPromptText(prompt: ExtractedPrompt): string {
   return [
     "You are the model backend for jsx-ai. Treat the JSON below as the complete canonical prompt.",
-    "Application tools are exposed through Codex native dynamic tools. Use those tools directly when the system or conversation calls for them.",
+    "Application tools are exposed through Codex native dynamic tools. Use ONLY these tools for application actions, including reads, writes, edits and commands. Never use built-in shell or file tools for application work. When asked to change a file, call the application write/edit tool rather than describing a proposed change.",
     "You may invoke multiple independent application tools in the same turn.",
     "If a dynamic tool reports that execution is deferred to the host, treat that as a handoff boundary: do not retry it, do not issue dependent calls whose arguments require its result, and finish this turn without claiming the action completed.",
     "Any local images attached to this turn correspond in order to attachment records in the canonical conversation.",
@@ -377,6 +376,7 @@ function usageFromCodex(usage?: CodexAppServerUsage): LLMResponse["usage"] {
   if (!usage) return undefined;
   return {
     inputTokens: usage.inputTokens,
+    cacheReadTokens: usage.cachedInputTokens,
     outputTokens: usage.outputTokens,
     ...(usage.reasoningOutputTokens !== undefined
       ? { thinkingTokens: usage.reasoningOutputTokens }
@@ -398,12 +398,11 @@ export async function callCodexRuntime(
     prompt,
   );
   try {
-    let bridge: CodexBridgeInput;
-    if (session.requiresResync) {
-      // Native dynamic-tool requests are acknowledged only so Codex can end the
-      // current turn; the host executes them after callLLM returns. Start the
-      // next canonical step on a clean native thread so the temporary handoff
-      // acknowledgment is never mistaken for the real tool result.
+    let bridge = bridgeInput(session, prompt);
+    if (bridge.mode === "resync") {
+      // Only rewritten history forces a fresh thread. A deferred native tool
+      // acknowledgment is followed by the real canonical tool result on the
+      // same thread, so ordinary runAgent steps retain their Codex context.
       await restartCodexThread(session, model, options, prompt);
       bridge = {
         mode: "resync",
@@ -411,25 +410,13 @@ export async function callCodexRuntime(
         messagesSent: prompt.messages.length,
         attachments: messageAttachments(prompt.messages),
       };
-    } else {
-      bridge = bridgeInput(session, prompt);
-      if (bridge.mode === "resync") {
-        // Append-only canonical history is required for safe delta turns. If a
-        // caller rewrites history inside one run, start a fresh native thread.
-        await restartCodexThread(session, model, options, prompt);
-        bridge = {
-          mode: "resync",
-          text: canonicalPromptText(prompt),
-          messagesSent: prompt.messages.length,
-          attachments: messageAttachments(prompt.messages),
-        };
-      }
     }
 
     const turnNumber = session.turn + 1;
     const declared = new Set(prompt.tools.map((tool) => tool.name));
     const toolCalls: ToolCall[] = [];
     const callsById = new Map<string, ToolCall>();
+    const actualResults = new Map<string, Promise<{ success: boolean; contentItems: { type: "inputText"; text: string }[] }>>();
 
     const onDynamicToolCall = async (call: CodexDynamicToolCall) => {
       if (call.threadId !== session.thread.id) {
@@ -438,18 +425,22 @@ export async function callCodexRuntime(
         );
       }
       if (!declared.has(call.tool)) {
-        return failedDynamicToolResult(
+        throw new JsxAiError(
+          "INVALID_RESPONSE",
           `Codex requested undeclared application tool ${JSON.stringify(call.tool)}`,
         );
       }
       if (!isRecord(call.arguments)) {
-        return failedDynamicToolResult(
+        throw new JsxAiError(
+          "INVALID_RESPONSE",
           `Codex dynamic tool ${JSON.stringify(call.tool)} arguments must be a JSON object`,
         );
       }
 
       const existing = callsById.get(call.callId);
       if (existing) {
+        const actual = actualResults.get(call.callId);
+        if (actual) return actual;
         return {
           success: true,
           contentItems: [
@@ -471,6 +462,7 @@ export async function callCodexRuntime(
       toolCalls.push(normalized);
       callsById.set(call.callId, normalized);
 
+      const reportAndExecute = async () => {
       await runtimeContext?.onToolProgress?.({
         type: "tool_detected",
         index,
@@ -486,12 +478,18 @@ export async function callCodexRuntime(
         });
       }
 
+      if (runtimeContext?.executeNativeTool) {
+        const result = await runtimeContext.executeNativeTool(normalized);
+        return { success: !result.isError, contentItems: [{ type: "inputText" as const, text: result.content }] };
+      }
       return {
         success: true,
-        contentItems: [
-          { type: "inputText" as const, text: DEFERRED_TOOL_RESULT },
-        ],
+        contentItems: [{ type: "inputText" as const, text: DEFERRED_TOOL_RESULT }],
       };
+      };
+      const result = reportAndExecute();
+      actualResults.set(call.callId, result);
+      return result;
     };
 
     const turn = await session.thread.run(codexTurnInput(bridge, options), {
@@ -503,13 +501,12 @@ export async function callCodexRuntime(
 
     // Once a native tool was requested, any post-acknowledgment prose belongs to
     // the adapter handoff rather than the canonical assistant/tool-call message.
-    const text = toolCalls.length ? "" : turn.finalResponse;
+    const text = toolCalls.length && !runtimeContext?.executeNativeTool ? "" : turn.finalResponse;
 
     session.turn = turnNumber;
     session.syncedMessages = prompt.messages;
     session.contractKey = promptContractKey(prompt);
     session.lastResponse = { text, toolCalls };
-    session.requiresResync = toolCalls.length > 0;
 
     const dynamicTools = prompt.tools.map(dynamicToolForCodex);
     return {
@@ -557,7 +554,7 @@ export async function callCodexRuntime(
           maxTokens: prompt.maxTokens,
         },
       },
-      finishReason: toolCalls.length ? "tool_calls" : "completed",
+      finishReason: toolCalls.length && !runtimeContext?.executeNativeTool ? "tool_calls" : "completed",
       usage: usageFromCodex(turn.usage),
     };
   } finally {

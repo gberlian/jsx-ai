@@ -1,0 +1,23 @@
+{
+  "generationConfig": {
+    "temperature": 0.2,
+    "maxOutputTokens": 128
+  },
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "Say whether the record is ready."
+        }
+      ]
+    }
+  ],
+  "systemInstruction": {
+    "parts": [
+      {
+        "text": "Be concise."
+      }
+    ]
+  }
+}

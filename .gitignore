@@ -13,3 +13,6 @@ bench/REPORT.md
 *.txt
 bench/logs
 game-output
+
+# Build output (npm run build; published via prepack)
+dist/

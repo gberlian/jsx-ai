@@ -1,0 +1,17 @@
+{
+  "model": "claude-sonnet-4-5",
+  "temperature": 0.2,
+  "max_tokens": 128,
+  "system": "Be concise.",
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Say whether the record is ready."
+        }
+      ]
+    }
+  ]
+}

@@ -1,15 +1,32 @@
 {
   "name": "jsx-ai",
-  "version": "0.21.1",
+  "version": "0.22.0",
   "description": "Composable JSX for structured LLM calls, tools, and agent loops across provider APIs and Codex",
   "type": "module",
-  "main": "src/index.ts",
-  "types": "src/index.ts",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./src/index.ts",
-    "./jsx-runtime": "./src/jsx-runtime.ts",
-    "./jsx-dev-runtime": "./src/jsx-dev-runtime.ts",
-    "./browser": "./src/browser/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./jsx-runtime": {
+      "types": "./dist/jsx-runtime.d.ts",
+      "import": "./dist/jsx-runtime.js",
+      "default": "./dist/jsx-runtime.js"
+    },
+    "./jsx-dev-runtime": {
+      "types": "./dist/jsx-dev-runtime.d.ts",
+      "import": "./dist/jsx-dev-runtime.js",
+      "default": "./dist/jsx-dev-runtime.js"
+    },
+    "./browser": {
+      "types": "./dist/browser/index.d.ts",
+      "import": "./dist/browser/index.js",
+      "default": "./dist/browser/index.js"
+    },
+    "./package.json": "./package.json"
   },
   "scripts": {
     "test": "bun test",
@@ -21,16 +38,19 @@
     "example:skills": "bun run examples/skills-agent.tsx",
     "example:codex": "bun run examples/runtime-agent.tsx",
     "example:runtime": "bun run examples/runtime-agent.tsx",
+    "example:own-login": "bun run examples/own-login.tsx",
     "example:streaming": "bun run examples/streaming-agent.tsx",
     "example:text-stream": "bun run examples/text-stream.ts",
     "example:image": "bun run examples/codex-image-agent.tsx",
     "example:stagehand": "bun run examples/stagehand-v4-codex-agent.tsx",
     "example:browser": "bun run examples/stagehand-v4-codex-agent.tsx",
     "example:obscura": "bun run examples/obscura-game-agent.tsx",
-    "example:browserbase": "bun run examples/browserbase-game-agent.tsx"
+    "example:browserbase": "bun run examples/browserbase-game-agent.tsx",
+    "build": "tsc -p tsconfig.build.json && node scripts/fix-esm-imports.mjs",
+    "prepack": "npm run build"
   },
   "files": [
-    "src",
+    "dist",
     "README.md"
   ],
   "keywords": [
@@ -57,7 +77,7 @@
     "@types/bun": "^1.3.9",
     "typescript": "^5.8.3",
     "@types/node": "^22.0.0",
-    "measure-fn": "^3.11.2",
+    "measure-fn": "^6.0.0",
     "@openai/codex": "^0.146.0",
     "@browserbasehq/stagehand": "^4.0.1",
     "puppeteer-core": "^25.9.0"
@@ -73,5 +93,6 @@
     "@browserbasehq/stagehand": {
       "optional": true
     }
-  }
+  },
+  "module": "./dist/index.js"
 }

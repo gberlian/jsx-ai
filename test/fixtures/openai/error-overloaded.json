@@ -1,0 +1,11 @@
+{
+  "status": 503,
+  "body": {
+    "error": {
+      "message": "The service is temporarily unavailable.",
+      "type": "server_error",
+      "param": null,
+      "code": null
+    }
+  }
+}

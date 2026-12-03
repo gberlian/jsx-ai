@@ -372,19 +372,22 @@ const totalUsage: AgentUsage = {
   outputTokens: 0,
   thinkingTokens: 0,
 };
-await measure.assert(
+await measure(
   {
-    label: "Game-builder run",
-    strategy: STRATEGY,
-    phases: PHASES.length,
-    output: ROOT,
-    result: () => ({
+    start: () => ({
+      label: "Game-builder run",
+      strategy: STRATEGY,
+      phases: PHASES.length,
+      output: ROOT,
+    }),
+    end: () => ({
       phases: reports.length,
       files: fileManifest().length,
       tokens: totalUsage,
     }),
   },
-  async (trace: MeasureFn) => {
+  async () => {
+    const trace: MeasureFn = measure;
     for (const phase of PHASES) {
       const result = await runPhase(trace, phase);
       reports.push({ number: phase.number, title: phase.title, result });

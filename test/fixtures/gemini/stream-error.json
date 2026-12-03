@@ -1,0 +1,7 @@
+{
+  "status": 503,
+  "chunks": [
+    "event: message\ndata: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Partial\"}]}}]}\n\n",
+    "event: error\ndata: {\"error\":{\"code\":503,\"message\":\"The model is overloaded.\",\"status\":\"UNAVAILABLE\"}}\n\n"
+  ]
+}

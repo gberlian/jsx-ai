@@ -128,11 +128,13 @@ console.log(
   `Discovery prompt: ${turn1IR.tools.length} tools, ${turn1IR.messages.length} message(s), ${SKILL_PATHS.length} skill catalog entries`,
 );
 
-const turn1 = await measure.assert(
+const turn1 = await measure(
   {
-    label: "Turn 1 — skill discovery",
-    tools: turn1IR.tools.length,
-    result: summarizeResponse,
+    start: () => ({
+      label: "Turn 1 — skill discovery",
+      tools: turn1IR.tools.length,
+    }),
+    end: summarizeResponse,
   },
   () => callLLM(turn1Prompt),
 );
@@ -168,12 +170,14 @@ const turn2Prompt = buildPrompt(
 );
 const turn2IR = render(turn2Prompt);
 
-const turn2 = await measure.assert(
+const turn2 = await measure(
   {
-    label: "Turn 2 — resolved skills",
-    resolvedSkills: resolved.map((skill) => skill.name).join(","),
-    tools: turn2IR.tools.length,
-    result: summarizeResponse,
+    start: () => ({
+      label: "Turn 2 — resolved skills",
+      resolvedSkills: resolved.map((skill) => skill.name).join(","),
+      tools: turn2IR.tools.length,
+    }),
+    end: summarizeResponse,
   },
   () => callLLM(turn2Prompt),
 );

@@ -39,6 +39,9 @@ export interface AgentUsage {
   inputTokens: number;
   outputTokens: number;
   thinkingTokens: number;
+  /** Prompt tokens read from / written to the provider's cache (0 when the provider does not report them). */
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
 }
 
 export interface AgentToolResult {
@@ -190,6 +193,8 @@ export interface AgentRunOptions<State = undefined> {
   maxDurationMs?: number;
   /** Execute a model's tool-call batch concurrently. Default false for deterministic side effects. */
   parallelToolCalls?: boolean;
+  /** Execute Codex native text-result tools within the active RPC turn. */
+  nativeToolExecution?: boolean;
   /** External cancellation signal. */
   signal?: AbortSignal;
   /** Called after a tool batch is appended. Return true when the run is complete. */
@@ -237,6 +242,8 @@ function usageFrom(result: LLMResponse): AgentUsage {
     inputTokens: result.usage?.inputTokens ?? 0,
     outputTokens: result.usage?.outputTokens ?? 0,
     thinkingTokens: result.usage?.thinkingTokens ?? 0,
+    ...(result.usage?.cacheReadTokens !== undefined ? { cacheReadTokens: result.usage.cacheReadTokens } : {}),
+    ...(result.usage?.cacheWriteTokens !== undefined ? { cacheWriteTokens: result.usage.cacheWriteTokens } : {}),
   };
 }
 
@@ -244,6 +251,8 @@ function addUsage(total: AgentUsage, next: AgentUsage): void {
   total.inputTokens += next.inputTokens;
   total.outputTokens += next.outputTokens;
   total.thinkingTokens += next.thinkingTokens;
+  if (next.cacheReadTokens !== undefined) total.cacheReadTokens = (total.cacheReadTokens ?? 0) + next.cacheReadTokens;
+  if (next.cacheWriteTokens !== undefined) total.cacheWriteTokens = (total.cacheWriteTokens ?? 0) + next.cacheWriteTokens;
 }
 
 function normalizeCalls(
@@ -468,6 +477,55 @@ export async function runAgent<State = undefined>(
         });
       };
 
+      const executeOne = async (
+        call: CanonicalToolCall,
+      ): Promise<ExtractedMessage> => {
+        if (operationSignal?.aborted) {
+          return normalizeToolResult(call, {
+            content: "Agent run aborted before tool execution.",
+            isError: true,
+          });
+        }
+        await emit({ type: "tool_start", context: context(step), call });
+        let result: ExtractedMessage;
+        try {
+          result = normalizeToolResult(
+            call,
+            await options.executeTool(call, context(step)),
+          );
+        } catch (error) {
+          result = normalizeToolResult(call, {
+            content: errorMessage(error),
+            isError: true,
+          });
+        }
+        toolCallsExecuted++;
+        await emit({ type: "tool_end", context: context(step), call, result });
+        return result;
+      };
+
+      const nativeStartCount = toolCallsExecuted;
+      const nativeResults = new Map<string, Promise<ExtractedMessage>>();
+      let nativeBudgetExhausted = false;
+      let serialNative = Promise.resolve();
+      runtimeContext.executeNativeTool = options.nativeToolExecution ? (call) => {
+        const previous = nativeResults.get(call.id);
+        if (previous) return previous;
+        const allowed = nativeStartCount + nativeResults.size < maxToolCalls;
+        // Reserve a slot immediately, even when multiple RPC requests arrive together.
+        const execute = async () => {
+          if (!allowed) {
+            nativeBudgetExhausted = true;
+            return normalizeToolResult(call, { content: "Tool-call budget exhausted.", isError: true });
+          }
+          return executeOne(call);
+        };
+        const result = options.parallelToolCalls ? execute() : serialNative.then(execute);
+        serialNative = result.then(() => undefined, () => undefined);
+        nativeResults.set(call.id, result);
+        return result;
+      } : undefined;
+
       try {
         // `maxDurationMs` is the budget for the whole agent run, not a model-call
         // timeout. The combined signal enforces that deadline. Per-call timeout
@@ -585,6 +643,23 @@ export async function runAgent<State = undefined>(
         return finish("no_tool_calls", step);
       }
 
+      if (nativeResults.size) {
+        const toolResults = await Promise.all(calls.map(call => {
+          const result = nativeResults.get(call.id);
+          if (!result) throw new Error(`Missing native result for ${call.id}`);
+          return result;
+        }));
+        history.push(...toolResults);
+        steps.push({ index: step, response, toolResults, durationMs: Date.now() - stepStartedAt });
+        if (nativeBudgetExhausted) return finish("max_tool_calls", step);
+        if (await options.isComplete?.(response, toolResults, context(step))) return finish("completed", step);
+        const stop = budgetStopReason();
+        if (stop) return finish(stop, step);
+        // The model has already received the tool results before producing this answer.
+        if (response.text.trim()) return finish("no_tool_calls", step);
+        continue;
+      }
+
       // Avoid partially executing a parallel/ordered batch when the tool budget cannot cover it.
       // Still append explicit error results so canonical native history never ends with orphaned calls.
       if (toolCallsExecuted + calls.length > maxToolCalls) {
@@ -604,33 +679,6 @@ export async function runAgent<State = undefined>(
         });
         return finish("max_tool_calls", step);
       }
-
-      const executeOne = async (
-        call: CanonicalToolCall,
-      ): Promise<ExtractedMessage> => {
-        if (operationSignal?.aborted) {
-          return normalizeToolResult(call, {
-            content: "Agent run aborted before tool execution.",
-            isError: true,
-          });
-        }
-        await emit({ type: "tool_start", context: context(step), call });
-        let result: ExtractedMessage;
-        try {
-          result = normalizeToolResult(
-            call,
-            await options.executeTool(call, context(step)),
-          );
-        } catch (error) {
-          result = normalizeToolResult(call, {
-            content: errorMessage(error),
-            isError: true,
-          });
-        }
-        toolCallsExecuted++;
-        await emit({ type: "tool_end", context: context(step), call, result });
-        return result;
-      };
 
       let toolResults: ExtractedMessage[];
       if (options.parallelToolCalls) {

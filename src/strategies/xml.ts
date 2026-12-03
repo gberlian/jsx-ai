@@ -124,6 +124,21 @@ export function parseXMLToolCalls(text: string): ToolCall[] {
       args,
     });
   }
+  // Earlier jsx-ai versions emitted <tool_invocations><invocation> blocks.
+  // Continue accepting stored responses while new prompts request <call>.
+  const invocationRegex = /<invocation\s*>([\s\S]*?)<\/invocation>/gi;
+  while ((match = invocationRegex.exec(text)) !== null) {
+    const tool = match[1].match(/<tool\s*>([\s\S]*?)<\/tool>/i);
+    if (!tool) continue;
+    const args: JsonObject = {};
+    const params = match[1].match(/<params\s*>([\s\S]*?)<\/params>/i);
+    const paramRegex = /<([a-zA-Z_][\w.-]*)\s*>([\s\S]*?)<\/\1>/g;
+    let paramMatch: RegExpExecArray | null;
+    while (params && (paramMatch = paramRegex.exec(params[1])) !== null) {
+      args[paramMatch[1]] = unescapeXml(paramMatch[2].trim());
+    }
+    calls.push({ name: unescapeXml(tool[1].trim()), args });
+  }
   return calls;
 }
 

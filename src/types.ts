@@ -255,6 +255,9 @@ export interface ProviderResponse {
     readonly inputTokens: number;
     readonly outputTokens: number;
     readonly thinkingTokens?: number;
+    /** Prompt tokens served from the provider's cache, and tokens written into it. */
+    readonly cacheReadTokens?: number;
+    readonly cacheWriteTokens?: number;
   };
 }
 
@@ -273,6 +276,9 @@ export interface LLMResponse {
     readonly inputTokens: number;
     readonly outputTokens: number;
     readonly thinkingTokens?: number;
+    /** Prompt tokens served from the provider's cache, and tokens written into it. */
+    readonly cacheReadTokens?: number;
+    readonly cacheWriteTokens?: number;
   };
 }
 

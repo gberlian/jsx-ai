@@ -1,0 +1,63 @@
+{
+  "model": "claude-sonnet-4-5",
+  "temperature": 0.2,
+  "max_tokens": 128,
+  "system": "Find the item. Call lookup_item when necessary.",
+  "tools": [
+    {
+      "name": "lookup_item",
+      "description": "Look up an item by key",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "item": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "item"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Look up docs."
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "call_docs",
+          "name": "lookup_item",
+          "input": {
+            "item": "docs"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "call_docs",
+          "content": "{\"title\":\"Docs\"}"
+        },
+        {
+          "type": "text",
+          "text": "Summarize."
+        }
+      ]
+    }
+  ]
+}

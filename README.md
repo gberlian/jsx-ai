@@ -80,6 +80,63 @@ Configure TypeScript JSX:
 
 ---
 
+## Quick start with your own login
+
+No API key needed: the same agent program, [`examples/own-login.tsx`](examples/own-login.tsx) (one `add` tool, one system line, `runAgent()`), runs on a Claude Code login or a ChatGPT/Codex login. Run these from a clone of this repository after `bun install`.
+
+### Claude (Claude Code login)
+
+1. Log in with Claude Code once: run `claude` and use `/login`. This writes the login to `~/.claude/.credentials.json`.
+2. Set `JSX_AI_ANTHROPIC_AUTH=claude-code` and call with a Claude model. jsx-ai then reads `claudeAiOauth.accessToken` from that file on every call (so Claude Code's own refreshes apply; `JSX_AI_CLAUDE_CREDENTIALS` points elsewhere). It sends that token as `Authorization: Bearer …` with the headers `anthropic-beta: claude-code-20250219,oauth-2025-04-20` and `x-app: cli` instead of `x-api-key`. Anthropic accepts this token only when the system prompt starts with `You are Claude Code, Anthropic's official CLI for Claude.`, so jsx-ai sends that line as the first system block and your own system prompt as the next one. There is no default Claude model: pass `--model` or set `JSX_AI_MODEL`.
+3. Optional: `JSX_AI_ANTHROPIC_BASE_URL` sends the calls through a relay, e.g. `http://127.0.0.1:5190/anthropic`.
+
+```powershell
+$env:JSX_AI_ANTHROPIC_AUTH = "claude-code"
+# $env:JSX_AI_ANTHROPIC_BASE_URL = "http://127.0.0.1:5190/anthropic"   # optional relay
+bun run examples/own-login.tsx --runtime claude --model claude-sonnet-5-5
+```
+
+```bash
+export JSX_AI_ANTHROPIC_AUTH=claude-code
+# export JSX_AI_ANTHROPIC_BASE_URL=http://127.0.0.1:5190/anthropic     # optional relay
+bun run examples/own-login.tsx --runtime claude --model claude-sonnet-5-5
+```
+
+(The example sets `JSX_AI_ANTHROPIC_AUTH=claude-code` itself when you pass `--runtime claude`. Your own programs need the variable.) In your own code, the call options are `{ runtime: "api", provider: "anthropic", model, apiKey: "claude-code-login" }`. The `apiKey` value is only a placeholder that stops jsx-ai from looking for `ANTHROPIC_API_KEY`; the login token is what gets sent.
+
+### Codex (ChatGPT login)
+
+Log in once with `codex login`, through the package, then pick the Codex runtime. Codex chooses the model unless you pass `--model`.
+
+```powershell
+bunx @openai/codex login
+$env:JSX_AI_RUNTIME = "codex"
+bun run examples/own-login.tsx --runtime codex
+```
+
+```bash
+bunx @openai/codex login
+export JSX_AI_RUNTIME=codex
+bun run examples/own-login.tsx --runtime codex
+```
+
+If Codex answers `model ... is not supported when using Codex with a ChatGPT account`, the model in your Codex config (`~/.codex/config.toml`) or the one you passed is not in your plan: pass `--model` with one your ChatGPT plan includes, or fix the config.
+
+### Check before you spend a call
+
+`--check` only works out the configuration and prints one line. It calls no model:
+
+```text
+$ bun run examples/own-login.tsx --runtime claude --model claude-sonnet-5-5 --check
+runtime=claude model=claude-sonnet-5-5 auth=claude-code
+$ bun run examples/own-login.tsx --runtime codex --check
+runtime=codex model=codex-default auth=codex-login
+```
+
+A bad or missing option exits 1 with a plain message. Without `--check`, the example prints the answer and each step's input/cached/output tokens. `bun run example:own-login -- --runtime codex` is the same command.
+
+---
+
 ## Choose a runtime once
 
 Repository examples and normal `callLLM()`/`runAgent()` code do not need provider branches. Runtime selection belongs to `jsx-ai` configuration.
@@ -762,6 +819,7 @@ Prefer error identity/codes over parsing message strings.
 General examples are runtime-neutral and intentionally observable. `example:image` and `example:browserbase` are intentionally Codex-specific because they demonstrate Codex-native vision/image behavior; the Browserbase example additionally requires a Browserbase account/API key.
 
 ```bash
+bun run example:own-login -- --runtime codex
 bun run example:coding
 bun run example:skills
 bun run example:runtime
@@ -773,6 +831,10 @@ bun run example:game
 ```
 
 Set `JSX_AI_RUNTIME` / `JSX_AI_MODEL` outside the example; do not edit the source to switch backends.
+
+### `examples/own-login.tsx`
+
+The smallest agent: one `add` tool, run on your own Claude Code login (`--runtime claude --model <id>`) or ChatGPT/Codex login (`--runtime codex`). `--check` prints the resolved `runtime=… model=… auth=…` line without calling a model. See [Quick start with your own login](#quick-start-with-your-own-login).
 
 ### `examples/runtime-agent.tsx`
 
@@ -821,6 +883,105 @@ Benchmarks should always be reported with their model/runtime, scenario, budgets
 
 ---
 
+## Provider contract tests
+
+The built-in API providers are **OpenAI Chat Completions**, **Anthropic Messages**,
+and **Google Gemini generateContent**. They are tested against docs-derived,
+version-controlled wire fixtures in `test/fixtures/<provider>/*.json`, using
+`test/contracts/<provider>.test.ts`. The tests never use real API keys or call
+provider endpoints: the `test/contracts/_helpers.ts` fake `fetch` accepts only
+explicitly registered URLs and throws `UNMOCKED NETWORK REQUEST` otherwise.
+The `.json` SSE fixtures store the actual `event:`/`data:` frames as transport
+**byte chunks** (some split mid-event), not pre-parsed tokens. They are
+representative examples recreated from official API documentation, **not**
+credentialed/live traffic captures.
+
+Run the provider suites with:
+
+```sh
+bun test test/contracts
+bun test
+```
+
+Each adapter is checked for system messages, model and token settings,
+native tool declarations, assistant tool calls and subsequent tool results,
+the same text/tool/stop-reason/token-usage result from JSON and SSE,
+and structured HTTP errors. Error fixtures cover invalid requests (400),
+rate limiting (429), service overload (503 or Anthropic 529), and context
+limits (400). Provider-specific subclasses (`InvalidRequestError`,
+`RateLimitError`, `OverloadedError`, `ContextLengthError`) continue to be
+`HttpError` instances with the stable `code === "HTTP_ERROR"`, numeric `status`,
+and unmodified `responseBody`. Other HTTP failures remain `HttpError`.
+
+**Add or update a fixture:**
+
+1. Consult the provider's linked official reference below. Capture or redact a
+   request and response, remove credentials, user data, and unstable IDs, and
+   keep complete provider wire fields rather than an IR representation.
+   For streaming, preserve `event:` and `data:` SSE frames, split into an
+   ordered `{"chunks": ["...", "..."]}` JSON array. No real keys in fixtures.
+2. Add matching `request-text.json`, `response-text.json`,
+   `request-tool.json`, `response-tool.json`, `request-roundtrip.json`,
+   `stream-text.json`, `stream-tool.json`, `stream-error.json`, `endpoint.json`
+   and `error-{invalid-request,
+   rate-limit,overloaded,context-length}.json` under that provider directory.
+   The `endpoint.json` fixture pins the documented default HTTP and SSE URLs.
+   The `stream-error.json` fixture contains `chunks` plus the expected `status`.
+   The `request-*` files contain HTTP **bodies**; each `error-*` file has
+   `{"status": number, "body": { ... }}`. The mocked transport matches the
+   exact URL and optionally the complete request body.
+3. Extend the provider suite or adjust the shared assertions in
+   `test/contracts/_helpers.ts`. When adding a *new built-in adapter*, add
+   `test/contracts/<provider>.test.ts`, a fixture folder, and include its name
+   in the `Builtin` fixture type. First ensure native request/body serialization
+   agrees with the official specification; then assert that SSE reconstruction
+   matches `parseResponse` on text, tool calls, finish reason, and usage.
+4. Run `bun test test/contracts` and `bun test` **without network**. Never
+   silently regenerate expected fixtures from the adapter under test; review
+   fixture changes against the upstream API contract.
+
+**Official wire specifications consulted:**
+
+- [OpenAI Chat Completions create, response, tool calls, streaming chunks,
+  usage and images](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+  and [API error codes](https://developers.openai.com/api/docs/guides/error-codes).
+  This adapter targets `/v1/chat/completions`, **not** the separate
+  [Responses API](https://developers.openai.com/api/reference/resources/responses).
+- [Anthropic Messages request/response, system and content blocks](https://platform.claude.com/docs/en/api/messages/create),
+  [streaming text/tool JSON deltas and stop reasons](https://platform.claude.com/docs/en/build-with-claude/streaming),
+  [tool results](https://platform.claude.com/docs/en/agents-and-tools/tool-use/overview),
+  [images](https://platform.claude.com/docs/en/build-with-claude/vision),
+  and [error bodies, rate limits and overload](https://platform.claude.com/docs/en/api/errors).
+- [Gemini generateContent, systemInstruction, usage, finishReason and SSE](https://aistudio.google.com/api-reference/generate-content),
+  [function calls and function responses](https://aistudio.google.com/docs/function-calling),
+  [images](https://aistudio.google.com/docs/image-understanding),
+  and [HTTP errors](https://aistudio.google.com/docs/troubleshooting).
+
+**Scope:** The OpenAI adapter also routes model names prefixed `deepseek`
+and `qwen` to OpenAI-compatible endpoints; these are *not independent built-in
+adapters* and endpoint-specific quirks are not guaranteed by the OpenAI fixture
+suite. OpenRouter is not a shipped adapter (it can be used only via configurable
+OpenAI-compatible base URLs when applicable). The API runtime currently rejects
+canonical image attachments before provider serialization; the image links
+above are references for future support, **not** a claim of image coverage.
+`streamLLM()` deliberately yields text only; adapter
+`parseStreamResponse(events)` reconstructs complete streaming text, tool calls,
+stop reasons and usage for contract testing/consumers that need the whole reply.
+The tests do not verify live vendor compatibility or agent streaming tool
+execution.
+
+**Adapter regressions fixed with these contracts:** OpenAI streamed function
+argument fragments were discarded; Anthropic `input_json_delta` tool input
+fragments were discarded; Gemini streamed `functionCall` parts and their
+`thoughtSignature` were discarded from whole-response reconstruction; no
+transport-level SSE event iterator existed to retain non-text events; HTTP
+invalid-request/rate-limit/overload/context-length errors were all
+indistinguishable `HttpError` instances; and the Gemini schema conversion
+returned `unknown` despite the strongly typed JSON request body. These are now
+covered by the fixture suites or corrected in the adapter/transport types.
+
+---
+
 ## Development
 
 ```bash
@@ -861,3 +1022,56 @@ bench            end-to-end strategy benchmark
 ## License
 
 MIT
+
+## Types
+
+`jsx-ai` ships compiled ESM JavaScript and TypeScript declarations. The published
+package exports these entry points with both `import` and `types` conditions:
+
+| Import | Runtime | Declarations |
+| --- | --- | --- |
+| `jsx-ai` | `dist/index.js` | `dist/index.d.ts` |
+| `jsx-ai/jsx-runtime` | `dist/jsx-runtime.js` | `dist/jsx-runtime.d.ts` |
+| `jsx-ai/jsx-dev-runtime` | `dist/jsx-dev-runtime.js` | `dist/jsx-dev-runtime.d.ts` |
+| `jsx-ai/browser` | `dist/browser/index.js` | `dist/browser/index.d.ts` |
+
+TypeScript's automatic JSX transform is supported with
+`"jsx": "react-jsx"` and `"jsxImportSource": "jsx-ai"` in the consuming
+application's `tsconfig.json`, or `/** @jsxImportSource jsx-ai */` in an
+individual `.tsx` file. Intrinsic tags such as `<prompt>`, `<message>`, `<tool>`
+and `<param>` have typed attributes. Import provider-neutral response types
+directly from the root package:
+
+```tsx
+/** @jsxImportSource jsx-ai */
+import { callLLM, type CallOptions, type LLMResponse } from "jsx-ai";
+
+const options: CallOptions = {
+  provider: "openai",
+  model: "gpt-4o-mini",
+  strategy: "native",
+};
+
+const response: LLMResponse = await callLLM(
+  <prompt>
+    <message role="user">Say hello.</message>
+  </prompt>,
+  options,
+);
+console.log(response.text, response.toolCalls);
+```
+
+`CallOptions` and `TextCallOptions` express provider, runtime, model and request
+settings. `Provider` and `ProviderRequest` describe custom backend adapters;
+`ProviderResponse` is the provider's raw normalized result, and `LLMResponse`
+is the public model response. `AgentRunOptions<State>` and
+`AgentRunResult<State>` preserve the caller's state type.
+
+To validate source and public type contracts run `bunx tsc --noEmit`. This
+also compiles the consumer-focused fixtures in `test/types.public.tsx` and
+`test/types.test-d.ts`. Run `bun run check` for strict type checking followed
+by the full Bun tests. `bun run build` generates `dist/**/*.js` and
+`dist/**/*.d.ts`; the build's ESM postprocessor resolves all relative imports
+to `.js` paths in both emitted JavaScript and declarations. `npm pack --dry-run`
+rebuilds through `prepack` and displays the publishable file list, which is
+restricted to `dist`, this README and npm's package metadata.

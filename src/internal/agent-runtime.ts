@@ -1,4 +1,4 @@
-import type { JsonValue } from "../types";
+import type { CanonicalToolCall, ExtractedMessage, JsonValue } from "../types";
 
 /**
  * Runtime-neutral progress emitted while a model call is still running.
@@ -43,6 +43,7 @@ export type RuntimeToolProgress =
 
 export interface AgentRuntimeContext {
   codex?: unknown;
+  executeNativeTool?: (call: CanonicalToolCall) => Promise<ExtractedMessage>;
   onProgress?: (progress: RuntimeProgress) => void | Promise<void>;
   /** Visible assistant text decoded from an in-flight structured runtime turn. */
   onTextDelta?: (delta: string) => void | Promise<void>;

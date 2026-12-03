@@ -1,12 +1,13 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { Stagehand } from "@browserbasehq/stagehand";
+import { Stagehand, localBrowser } from "@browserbasehq/stagehand";
 
 const MAX_DIAGNOSTICS = 40;
 const MAX_ARIA_CHARS = 12_000;
 const DEFAULT_VIEWPORT = { width: 1280, height: 720 };
 
 interface InjectedDiagnostics {
+  console: Array<{ type: string; text: string }>;
   pageErrors: string[];
   failedRequests: Array<{ url: string; error: string }>;
 }
@@ -59,12 +60,6 @@ function normalizeLabel(value: string): string {
   return text.slice(0, 80) || "snapshot";
 }
 
-function trimDiagnostics<T>(items: T[]): void {
-  if (items.length > MAX_DIAGNOSTICS) {
-    items.splice(0, items.length - MAX_DIAGNOSTICS);
-  }
-}
-
 /**
  * Bun-native local browser adapter for the visual game-QA example.
  * Stagehand is used only as a deterministic CDP browser SDK; jsx-ai/Codex remains
@@ -72,11 +67,11 @@ function trimDiagnostics<T>(items: T[]): void {
  */
 export class StagehandGameBrowser {
   private stagehand?: Stagehand;
+  private browser?: Awaited<ReturnType<typeof localBrowser.launch>>;
   private artifactDir?: string;
   private openedUrl?: string;
   private allowedOrigin?: string;
   private screenshotIndex = 0;
-  private readonly consoleMessages: Array<{ type: string; text: string }> = [];
 
   async open(url: string, artifactDir: string): Promise<StagehandGameSession> {
     await this.close();
@@ -89,26 +84,26 @@ export class StagehandGameBrowser {
     this.artifactDir = resolve(artifactDir);
     mkdirSync(this.artifactDir, { recursive: true });
     this.screenshotIndex = 0;
-    this.consoleMessages.length = 0;
 
     const executablePath = process.env.STAGEHAND_CHROME_PATH?.trim();
     const headlessValue = process.env.STAGEHAND_HEADLESS?.trim().toLowerCase();
     const headless = !["0", "false", "no"].includes(headlessValue || "");
 
-    const stagehand = new Stagehand({
-      env: "LOCAL",
-      verbose: 0,
-      localBrowserLaunchOptions: {
-        headless,
-        viewport: DEFAULT_VIEWPORT,
-        ...(executablePath ? { executablePath } : {}),
-      },
+    const browser = await localBrowser.launch({
+      headless,
+      viewport: DEFAULT_VIEWPORT,
+      ...(executablePath ? { executablePath } : {}),
     });
-    await stagehand.init();
-    this.stagehand = stagehand;
+    this.browser = browser;
+    try {
+      this.stagehand = await Stagehand.create({ browser });
+    } catch (error) {
+      await this.close();
+      throw error;
+    }
 
-    const page =
-      stagehand.context.pages()[0] ?? (await stagehand.context.newPage());
+    const pages = await browser.context.pages();
+    const page = pages[0] ?? (await browser.context.newPage());
 
     // Stagehand's public Page API exposes console events but not Playwright-style
     // pageerror/requestfailed events. Capture page/runtime failures at document start
@@ -120,6 +115,7 @@ export class StagehandGameBrowser {
       if (root.__jsxAiGameDiagnostics) return;
 
       const diagnostics: InjectedDiagnostics = {
+        console: [],
         pageErrors: [],
         failedRequests: [],
       };
@@ -132,6 +128,18 @@ export class StagehandGameBrowser {
         if (value instanceof Error) return value.stack || value.message;
         return String(value ?? "unknown error");
       };
+
+      for (const type of ["error", "warn"] as const) {
+        const original = console[type].bind(console);
+        console[type] = (...values: unknown[]) => {
+          diagnostics.console.push({
+            type: type === "warn" ? "warning" : type,
+            text: values.map(errorText).join(" ").slice(0, 2000),
+          });
+          keepBounded(diagnostics.console);
+          original(...values);
+        };
+      }
 
       globalThis.addEventListener(
         "error",
@@ -148,7 +156,11 @@ export class StagehandGameBrowser {
             return;
           }
           diagnostics.pageErrors.push(
-            errorText(event.error || event.message || "page error"),
+            errorText(
+              event instanceof ErrorEvent
+                ? event.error ?? event.message
+                : "page error",
+            ),
           );
           keepBounded(diagnostics.pageErrors);
         },
@@ -156,36 +168,29 @@ export class StagehandGameBrowser {
       );
 
       globalThis.addEventListener("unhandledrejection", (event) => {
-        diagnostics.pageErrors.push(errorText(event.reason));
-        keepBounded(diagnostics.pageErrors);
+        if (event instanceof PromiseRejectionEvent) {
+          diagnostics.pageErrors.push(errorText(event.reason));
+          keepBounded(diagnostics.pageErrors);
+        }
       });
     });
 
-    page.on("console", (message) => {
-      const type = message.type();
-      if (type !== "error" && type !== "warning") return;
-      this.consoleMessages.push({
-        type,
-        text: message.text().slice(0, 2000),
-      });
-      trimDiagnostics(this.consoleMessages);
-    });
-
-    await page.goto(url, { waitUntil: "domcontentloaded", timeoutMs: 30_000 });
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
     await sleep(500);
-    this.openedUrl = page.url();
-    this.allowedOrigin = new URL(this.openedUrl).origin;
+    const openedUrl = await page.url();
+    this.openedUrl = openedUrl;
+    this.allowedOrigin = new URL(openedUrl).origin;
 
     return {
-      sessionId: stagehand.sessionId || "local",
-      url: redactUrl(page.url()),
+      sessionId: "local",
+      url: redactUrl(await page.url()),
       title: await page.title(),
       viewport: await this.viewport(),
     };
   }
 
   async press(key: string, holdMs = 0): Promise<void> {
-    const page = this.page();
+    const page = await this.page();
     await page.keyPress(key, { delay: Math.max(0, Math.min(10_000, holdMs)) });
     await this.enforceGameOrigin();
   }
@@ -194,7 +199,7 @@ export class StagehandGameBrowser {
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
       throw new Error("game_click requires finite x and y coordinates");
     }
-    await this.page().click(x, y);
+    await (await this.page()).click(x, y);
     await sleep(100);
     await this.enforceGameOrigin();
   }
@@ -205,7 +210,7 @@ export class StagehandGameBrowser {
   }
 
   async snapshot(label: string): Promise<StagehandSnapshot> {
-    const page = this.page();
+    const page = await this.page();
     if (!this.artifactDir) {
       throw new Error("Browser artifact directory was not initialized");
     }
@@ -230,7 +235,11 @@ export class StagehandGameBrowser {
       // Canvas-heavy games may expose little/no useful accessibility structure.
     }
 
-    let injected: InjectedDiagnostics = { pageErrors: [], failedRequests: [] };
+    let injected: InjectedDiagnostics = {
+      console: [],
+      pageErrors: [],
+      failedRequests: [],
+    };
     try {
       injected = await page.evaluate(() => {
         const diagnostics = (
@@ -240,10 +249,11 @@ export class StagehandGameBrowser {
         ).__jsxAiGameDiagnostics;
         return diagnostics
           ? {
+              console: [...diagnostics.console],
               pageErrors: [...diagnostics.pageErrors],
               failedRequests: [...diagnostics.failedRequests],
             }
-          : { pageErrors: [], failedRequests: [] };
+          : { console: [], pageErrors: [], failedRequests: [] };
       });
     } catch {
       // Diagnostics are supplemental; screenshot capture remains authoritative.
@@ -253,12 +263,12 @@ export class StagehandGameBrowser {
       path,
       filename,
       bytes: bytes.length,
-      url: redactUrl(page.url()),
+      url: redactUrl(await page.url()),
       title: await page.title(),
       viewport: await this.viewport(),
       ariaSnapshot,
       diagnostics: {
-        console: [...this.consoleMessages],
+        console: injected.console.slice(-MAX_DIAGNOSTICS),
         pageErrors: injected.pageErrors.slice(-MAX_DIAGNOSTICS),
         failedRequests: injected.failedRequests
           .slice(-MAX_DIAGNOSTICS)
@@ -272,21 +282,29 @@ export class StagehandGameBrowser {
 
   async close(): Promise<void> {
     const stagehand = this.stagehand;
+    const browser = this.browser;
     this.stagehand = undefined;
+    this.browser = undefined;
     this.artifactDir = undefined;
     this.openedUrl = undefined;
     this.allowedOrigin = undefined;
-    if (!stagehand) return;
     try {
-      await stagehand.close();
+      await stagehand?.close();
     } catch {
       // Cleanup is best effort; preserve the original agent result/error.
     }
+    try {
+      await browser?.close();
+    } catch {
+      // Always attempt both cleanup operations.
+    }
   }
 
-  private page() {
-    const page = this.stagehand?.context.activePage();
-    if (!page) throw new Error("Browser is not open. Call game_open first.");
+  private async page() {
+    const browser = this.browser;
+    if (!browser) throw new Error("Browser is not open. Call game_open first.");
+    const page = await browser.context.activePage();
+    if (!page) throw new Error("Browser has no active page.");
     return page;
   }
 
@@ -295,7 +313,7 @@ export class StagehandGameBrowser {
     height: number;
     devicePixelRatio: number;
   }> {
-    return this.page().evaluate(() => ({
+    return (await this.page()).evaluate(() => ({
       width: globalThis.innerWidth,
       height: globalThis.innerHeight,
       devicePixelRatio: globalThis.devicePixelRatio,
@@ -304,8 +322,8 @@ export class StagehandGameBrowser {
 
   private async enforceGameOrigin(): Promise<void> {
     if (!this.allowedOrigin) return;
-    const page = this.page();
-    const current = page.url();
+    const page = await this.page();
+    const current = await page.url();
     let currentOrigin = "";
     try {
       currentOrigin = new URL(current).origin;
@@ -318,7 +336,7 @@ export class StagehandGameBrowser {
       try {
         await page.goto(this.openedUrl, {
           waitUntil: "domcontentloaded",
-          timeoutMs: 30_000,
+          timeout: 30_000,
         });
         await sleep(250);
       } catch {

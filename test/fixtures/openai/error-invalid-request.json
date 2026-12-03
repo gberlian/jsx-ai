@@ -1,0 +1,11 @@
+{
+  "status": 400,
+  "body": {
+    "error": {
+      "message": "Invalid value for messages[0].role.",
+      "type": "invalid_request_error",
+      "param": "messages[0].role",
+      "code": null
+    }
+  }
+}

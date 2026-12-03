@@ -1,39 +1,45 @@
 {
-    "compilerOptions": {
-        "target": "ESNext",
-        "module": "ESNext",
-        "moduleResolution": "bundler",
-        "jsx": "react-jsx",
-        "jsxImportSource": "jsx-ai",
-        "strict": true,
-        "esModuleInterop": true,
-        "skipLibCheck": true,
-        "outDir": "dist",
-        "rootDir": ".",
-        "declaration": true,
-        "paths": {
-            "jsx-ai": [
-                "./src/index.ts"
-            ],
-            "jsx-ai/jsx-runtime": [
-                "./src/jsx-runtime.ts"
-            ],
-            "jsx-ai/jsx-dev-runtime": [
-                "./src/jsx-dev-runtime.ts"
-            ]
-        },
-        "forceConsistentCasingInFileNames": true,
-        "noFallthroughCasesInSwitch": true,
-        "noImplicitReturns": true,
-        "noUnusedLocals": true,
-        "noUnusedParameters": true
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "jsxImportSource": "jsx-ai",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "outDir": "dist",
+    "rootDir": ".",
+    "declaration": true,
+    "paths": {
+      "jsx-ai": [
+        "./src/index.ts"
+      ],
+      "jsx-ai/jsx-runtime": [
+        "./src/jsx-runtime.ts"
+      ],
+      "jsx-ai/jsx-dev-runtime": [
+        "./src/jsx-dev-runtime.ts"
+      ],
+      "jsx-ai/browser": [
+        "./src/browser/index.ts"
+      ]
     },
-    "include": [
-        "src/**/*.ts",
-        "src/**/*.tsx",
-        "examples/**/*.ts",
-        "examples/**/*.tsx",
-        "bench/**/*.ts",
-        "bench/**/*.tsx"
-    ]
+    "forceConsistentCasingInFileNames": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitReturns": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noEmit": true
+  },
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "examples/**/*.ts",
+    "examples/**/*.tsx",
+    "bench/**/*.ts",
+    "bench/**/*.tsx",
+    "test/types.test-d.ts",
+    "test/types.public.tsx"
+  ]
 }

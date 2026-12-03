@@ -27,7 +27,7 @@ describe("callLLM runtime configuration", () => {
         }),
       ),
     ).rejects.toThrow(
-      /API runtime does not yet support canonical image attachments/,
+      /API runtime supports canonical image attachments only for Anthropic models/,
     );
   });
 });

@@ -1,3 +1,4 @@
+import { openAIUsage } from "../internal/openai-usage";
 import { JsxAiError, RequestTimeoutError } from "../errors";
 import { abortReason } from "../internal/errors";
 
@@ -136,4 +137,21 @@ function isLikelyAuthError(message: string): boolean {
   return /(?:401|403|unauthori[sz]ed|authentication|not logged in|login required|missing credentials?|invalid api key)/i.test(
     message,
   );
+}
+
+/** Normalize Codex CLI token_count / turn.completed and app-server counters. */
+export function codexUsage(value: unknown) {
+  const u = openAIUsage(value);
+  if (!u) return undefined;
+  return { inputTokens: u.inputTokens, outputTokens: u.outputTokens,
+    cachedInputTokens: u.cacheReadTokens ?? 0, reasoningOutputTokens: u.thinkingTokens ?? 0,
+    totalTokens: u.inputTokens + u.outputTokens };
+}
+
+export function codexExecEventUsage(event: unknown) {
+  if (!event || typeof event !== "object") return undefined;
+  const e = event as { type?: string; usage?: unknown; msg?: { type?: string; info?: { last_token_usage?: unknown; total_token_usage?: unknown } }; info?: { last_token_usage?: unknown; total_token_usage?: unknown } };
+  if (e.type === "turn.completed") return codexUsage(e.usage);
+  const info = e.msg?.type === "token_count" ? e.msg.info : e.type === "token_count" ? e.info : undefined;
+  return codexUsage(info?.total_token_usage ?? info?.last_token_usage);
 }

@@ -1,3 +1,4 @@
+import { providerStreamError } from "../errors";
 import {
   array,
   jsonObject,
@@ -19,6 +20,52 @@ import type { Provider, ProviderRequest } from "./provider";
 interface GeminiContent {
   role: string;
   parts: JsonObject[];
+}
+
+// Gemini accepts only an OpenAPI subset of JSON Schema and rejects the rest (additionalProperties, $schema, $ref, ...).
+// https://ai.google.dev/api/caching#Schema
+const GEMINI_SCHEMA_KEYS = new Set([
+  "type", "format", "title", "description", "nullable", "enum", "default", "example",
+  "properties", "required", "propertyOrdering", "minProperties", "maxProperties",
+  "items", "minItems", "maxItems",
+  "minimum", "maximum", "minLength", "maxLength", "pattern",
+  "anyOf",
+])
+
+function geminiSchema(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(geminiSchema)
+  }
+
+  if (value === null || typeof value !== "object") {
+    return value
+  }
+
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([key, child]) => {
+      if (!GEMINI_SCHEMA_KEYS.has(key)) {
+        return []
+      }
+
+      if (key === "properties") {
+        return [
+          [
+            key,
+            Object.fromEntries(
+              Object.entries(child as Record<string, unknown>).map(
+                ([propertyName, propertySchema]) => [
+                  propertyName,
+                  geminiSchema(propertySchema),
+                ],
+              ),
+            ),
+          ],
+        ]
+      }
+
+      return [[key, geminiSchema(child)]]
+    }),
+  )
 }
 
 export class GeminiProvider implements Provider {
@@ -50,11 +97,33 @@ export class GeminiProvider implements Provider {
 
   parseStreamEvent(data: unknown): string {
     const root = record(data);
+    if (root?.error) throw providerStreamError("gemini stream", root);
     const candidate = record(array(root?.candidates)[0]);
     const content = record(candidate?.content);
     return array(content?.parts)
       .map((part) => string(record(part)?.text) ?? "")
       .join("");
+  }
+
+  /**
+   * Gemini sends a sequence of GenerateContentResponse objects, each with
+   * incremental text/part content and (usually final-chunk) usageMetadata.
+   */
+  parseStreamResponse(events: readonly unknown[]): ProviderResponse {
+    let text = "";
+    const nativeToolCalls: ToolCall[] = [];
+    let finishReason: string | undefined;
+    let usage: ProviderResponse["usage"];
+    for (const event of events) {
+      const root = record(event);
+      if (root?.error) throw providerStreamError("gemini stream", root);
+      const result = this.parseResponse(event);
+      text += result.text;
+      nativeToolCalls.push(...result.nativeToolCalls);
+      finishReason = result.finishReason ?? finishReason;
+      if (record(root?.usageMetadata)) usage = result.usage;
+    }
+    return { text, nativeToolCalls, finishReason, usage, raw: events };
   }
 
   parseResponse(data: unknown): ProviderResponse {
@@ -100,6 +169,7 @@ export class GeminiProvider implements Provider {
             inputTokens: number(usage.promptTokenCount) ?? 0,
             outputTokens: number(usage.candidatesTokenCount) ?? 0,
             thinkingTokens: number(usage.thoughtsTokenCount) ?? 0,
+            ...(number(usage.cachedContentTokenCount) !== undefined ? { cacheReadTokens: number(usage.cachedContentTokenCount) } : {}),
           }
         : undefined,
     };
@@ -182,7 +252,10 @@ export class GeminiProvider implements Provider {
           functionDeclarations: prepared.nativeTools.map((tool) => ({
             name: tool.name,
             description: tool.description,
-            parameters: jsonSchemaToJson(tool.parameters),
+            parameters: jsonValue(
+              geminiSchema(jsonSchemaToJson(tool.parameters)),
+              `Gemini tool ${tool.name} parameters`,
+            ),
           })),
         },
       ];

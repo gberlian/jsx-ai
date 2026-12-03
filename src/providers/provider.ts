@@ -27,4 +27,10 @@ export interface Provider {
     apiKey: string,
   ): ProviderRequest;
   parseStreamEvent?(data: unknown): string;
+  /**
+   * Reconstruct a complete response from parsed provider SSE payloads, including
+   * streamed function arguments, stop reason, and token usage. [DONE] is omitted.
+   * The public streamLLM iterator remains text-only.
+   */
+  parseStreamResponse?(events: readonly unknown[]): ProviderResponse;
 }

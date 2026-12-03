@@ -7,6 +7,7 @@ import type { JsonObject } from "../types";
 import { JSX_AI_VERSION } from "../version";
 import {
   codexEnvironment,
+  codexUsage,
   codexOperationSignal,
   throwCodexOperationError,
   type CodexRuntimeCallOptions,
@@ -24,7 +25,7 @@ interface RpcNotification {
 }
 
 interface RpcServerRequest extends RpcNotification {
-  id: number;
+  id: number | string;
 }
 
 type RpcServerRequestHandler = (request: RpcServerRequest) => Promise<unknown>;
@@ -37,6 +38,8 @@ interface CodexLaunch {
 export interface CodexAppServerUsage {
   inputTokens: number;
   cachedInputTokens: number;
+  /** Provider-neutral alias for cachedInputTokens. */
+  cacheReadTokens: number;
   outputTokens: number;
   reasoningOutputTokens: number;
   totalTokens: number;
@@ -64,7 +67,6 @@ export type CodexAppServerInput =
   | { readonly type: "localImage"; readonly path: string };
 
 export type CodexDynamicToolSpec = JsonObject & {
-  readonly type: "function";
   readonly name: string;
   readonly description: string;
   readonly inputSchema: JsonObject;
@@ -252,7 +254,7 @@ class CodexAppServerClient {
     if (!isRecord(parsed)) return;
 
     if (typeof parsed.method === "string") {
-      if (typeof parsed.id === "number") {
+      if (typeof parsed.id === "number" || typeof parsed.id === "string") {
         const request: RpcServerRequest = {
           id: parsed.id,
           method: parsed.method,
@@ -295,6 +297,9 @@ class CodexAppServerClient {
             } catch {
               // Preserve the original handler failure.
             }
+            // Wakes a turn that otherwise may await notifications indefinitely
+            // after a rejected server-to-client tool request.
+            this.notifications.push({ method: "jsx-ai/internal-tool-error" });
           },
         );
         return;
@@ -528,33 +533,30 @@ function turnCompletion(
   return { done: true, error };
 }
 
-function numberValue(value: unknown): number {
-  return typeof value === "number" && Number.isFinite(value)
-    ? Math.max(0, value)
-    : 0;
+function usageFromNotification(params: unknown, threadId: string, turnId: string) {
+  if (!matchingIds(params, threadId, turnId) || !isRecord(params.tokenUsage)) return undefined;
+  const { last, total, modelContextWindow } = params.tokenUsage;
+  const window = typeof modelContextWindow === "number" ? { modelContextWindow } : {};
+  const normalize = (value: unknown): CodexAppServerUsage | undefined => {
+    const parsed = codexUsage(value);
+    if (!parsed) return undefined;
+    return { ...parsed, cacheReadTokens: parsed.cachedInputTokens, ...window };
+  };
+  return {
+    last: normalize(last),
+    total: isRecord(total) && (typeof total.inputTokens === "number" || typeof total.input_tokens === "number")
+      ? normalize(total)
+      : undefined,
+  };
 }
 
-function usageFromNotification(
-  params: unknown,
-  threadId: string,
-  turnId: string,
-): CodexAppServerUsage | undefined {
-  if (!matchingIds(params, threadId, turnId) || !isRecord(params.tokenUsage))
-    return undefined;
-  const tokenUsage = params.tokenUsage;
-  if (!isRecord(tokenUsage.last)) return undefined;
-  const last = tokenUsage.last;
-  return {
-    inputTokens: numberValue(last.inputTokens),
-    cachedInputTokens: numberValue(last.cachedInputTokens),
-    outputTokens: numberValue(last.outputTokens),
-    reasoningOutputTokens: numberValue(last.reasoningOutputTokens),
-    totalTokens: numberValue(last.totalTokens),
-    ...(typeof tokenUsage.modelContextWindow === "number" &&
-    Number.isFinite(tokenUsage.modelContextWindow)
-      ? { modelContextWindow: tokenUsage.modelContextWindow }
-      : {}),
-  };
+function combineUsage(a: CodexAppServerUsage | undefined, b: CodexAppServerUsage, subtract = false): CodexAppServerUsage {
+  const result = { ...b };
+  for (const key of ["inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens", "totalTokens"] as const) {
+    result[key] = subtract ? Math.max(0, b[key] - (a?.[key] ?? 0)) : b[key] + (a?.[key] ?? 0);
+  }
+  result.cacheReadTokens = result.cachedInputTokens;
+  return result;
 }
 
 function itemFromCompleted(
@@ -724,6 +726,7 @@ class AsyncTextQueue implements AsyncIterable<string> {
 
 export class CodexAppServerRuntime {
   private readonly client: CodexAppServerClient;
+  private readonly threadUsage = new Map<string, CodexAppServerUsage>();
   private closed = false;
 
   private constructor(client: CodexAppServerClient) {
@@ -828,6 +831,7 @@ export class CodexAppServerRuntime {
       let finalResponse = "";
       let deltaText = "";
       let usage: CodexAppServerUsage | undefined;
+      const baseline = this.threadUsage.get(threadId);
       let events = 0;
       let progressEvents = 0;
       let firstEventMs: number | undefined;
@@ -857,8 +861,13 @@ export class CodexAppServerRuntime {
         }
 
         if (event.method === "thread/tokenUsage/updated") {
-          usage =
-            usageFromNotification(event.params, threadId, turnId) ?? usage;
+          const update = usageFromNotification(event.params, threadId, turnId);
+          if (update?.total) {
+            usage = combineUsage(baseline, update.total, true);
+            this.threadUsage.set(threadId, update.total);
+          } else if (update?.last) {
+            usage = combineUsage(usage, update.last);
+          }
           continue;
         }
 

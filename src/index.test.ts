@@ -1,7 +1,21 @@
 import { describe, test, expect } from "bun:test";
-import { jsx, jsxs, Fragment } from "./jsx-runtime";
+import { jsx, Fragment } from "./jsx-runtime";
 import { extract } from "./render";
-import type { JsxAiNode } from "./types";
+import type { JsonObject, JsonValue } from "./types";
+
+function expectObjectArray(value: JsonValue | undefined): JsonObject[] {
+  if (
+    !Array.isArray(value) ||
+    !value.every(
+      (item): item is JsonObject =>
+        item !== null && typeof item === "object" && !Array.isArray(item),
+    )
+  ) {
+    throw new TypeError("Expected an array of JSON objects in provider request");
+  }
+  return value;
+}
+
 
 // ── Helper: build JSX nodes manually (since we can't use JSX syntax in .ts files) ──
 const h = jsx;
@@ -552,6 +566,14 @@ describe("GeminiProvider", () => {
     expect(result.usage?.outputTokens).toBe(5);
   });
 
+  test("parseResponse reports cached prompt tokens", () => {
+    const result = provider.parseResponse({
+      candidates: [{ content: { parts: [{ text: "hi" }] } }],
+      usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, cachedContentTokenCount: 8 },
+    });
+    expect(result.usage?.cacheReadTokens).toBe(8);
+  });
+
   test("parseResponse extracts function calls", () => {
     const result = provider.parseResponse({
       candidates: [
@@ -586,11 +608,13 @@ describe("GeminiProvider", () => {
       "key123",
     );
     // Two consecutive user messages should be merged into one
-    expect(body.contents).toHaveLength(2);
-    expect(body.contents[0].role).toBe("user");
-    expect(body.contents[0].parts[0].text).toContain("msg1");
-    expect(body.contents[0].parts[0].text).toContain("msg2");
-    expect(body.contents[1].role).toBe("model");
+    const contents = expectObjectArray(body.contents);
+    expect(contents).toHaveLength(2);
+    expect(contents[0]?.role).toBe("user");
+    const parts = expectObjectArray(contents[0]?.parts);
+    expect(parts[0]?.text).toContain("msg1");
+    expect(parts[1]?.text).toBe("msg2");
+    expect(contents[1]?.role).toBe("model");
   });
 
   test("buildRequest uses x-goog-api-key header", () => {
@@ -641,8 +665,8 @@ describe("OpenAIProvider", () => {
     expect(result.nativeToolCalls[0].args.cmd).toBe("ls");
   });
 
-  test("parseResponse gracefully handles malformed JSON arguments", () => {
-    const result = provider.parseResponse({
+  test("parseResponse rejects malformed JSON arguments instead of inventing empty inputs", () => {
+    expect(() => provider.parseResponse({
       choices: [
         {
           message: {
@@ -655,10 +679,7 @@ describe("OpenAIProvider", () => {
           },
         },
       ],
-    });
-    expect(result.nativeToolCalls).toHaveLength(1);
-    expect(result.nativeToolCalls[0].name).toBe("exec");
-    expect(result.nativeToolCalls[0].args).toEqual({});
+    })).toThrow("OpenAI tool call exec arguments contains invalid JSON");
   });
 
   test("buildRequest uses max_completion_tokens for o4-* reasoning models", () => {
@@ -674,7 +695,7 @@ describe("OpenAIProvider", () => {
     );
     expect(body.max_completion_tokens).toBe(8000);
     expect(body.max_tokens).toBeUndefined();
-    expect(body.temperature).toBe(1.0); // forced for reasoning models
+    expect(body.temperature).toBeUndefined(); // o-series rejects sampling temperature
   });
 
   test("buildRequest uses max_tokens for regular models", () => {
@@ -791,7 +812,8 @@ describe("AnthropicProvider", () => {
       "key",
     );
     expect(body.system).toBe("You are helpful");
-    expect(body.messages.every((m: any) => m.role !== "system")).toBe(true);
+    const messages = expectObjectArray(body.messages);
+    expect(messages.every((message) => message.role !== "system")).toBe(true);
   });
 
   test("buildRequest formats tools with input_schema", () => {
@@ -818,8 +840,9 @@ describe("AnthropicProvider", () => {
       "claude-3-sonnet-20240229",
       "key",
     );
-    expect(body.tools[0].input_schema).toBeDefined();
-    expect(body.tools[0].parameters).toBeUndefined(); // Anthropic uses input_schema, not parameters
+    const tools = expectObjectArray(body.tools);
+    expect(tools[0]?.input_schema).toBeDefined();
+    expect(tools[0]?.parameters).toBeUndefined(); // Anthropic uses input_schema, not parameters
   });
 });
 

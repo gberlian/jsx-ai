@@ -152,3 +152,32 @@ export type {
   LocalBrowserScreencast,
   LocalBrowserScreencastOptions,
 } from "./browser/screencast";
+
+export {
+  CONTEXT_HEADINGS,
+  parseContextFile,
+  renderContextFile,
+  replaceContextSection,
+  appendContextSection,
+  formatTurnRecord,
+  appendTurnRecord,
+  compactTurnRecords,
+  summarizeTurnBlocks,
+  summarizeToolInput,
+  toolOutcome,
+  toolRecord,
+  formatTokens,
+  formatDuration,
+  formatSize,
+  contextRequestText,
+  contextHistory,
+  contextPrompt,
+} from "./context-file";
+export type {
+  ContextSection,
+  ContextFile,
+  ContextToolRecord,
+  ContextTokens,
+  ContextTurnRecord,
+  ContextPromptInput,
+} from "./context-file";

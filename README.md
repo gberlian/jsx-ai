@@ -521,6 +521,68 @@ console.log(prompt.messages)
 
 ---
 
+## Context file: one message per turn
+
+Replaying every earlier message makes a long chat expensive and opaque. The context file is the other way: one Markdown document per conversation holds what the model needs from earlier turns, and each request is the system text, the native tools, and **one** user message — the file followed by the new message. A person can open the file, read exactly what the model will see, and edit it; the agent can rewrite its own working memory or compact old turns.
+
+```md
+# Brief
+Role: reviewer. Keep replies short.
+
+# Working memory
+The build uses bun; tests live in test/.
+
+# Earlier
+Turns 1–12:
+- Turn 1 · 2026-12-01 08:28 UTC: hello → Hello! I'm here.
+
+# Previous turns
+## Turn 13 · 2026-12-06 10:00 UTC · 1 m 12 s · 45k in (40k cached), 1.2k out
+
+**Owner:**
+> Fix the build.
+
+**Tools (2):**
+- run `bun run build` · ok · 3.1 s · 412 chars
+- run `sleep 99` · timeout · 5.0 s · 39 chars
+
+**Reply:**
+> Fixed: the import path was wrong.
+```
+
+Only the four `# ` headings above are structural. Messages and replies are quoted, so headings inside them stay text.
+
+```tsx
+import { appendTurnRecord, compactTurnRecords, contextHistory, contextPrompt, replaceContextSection, runAgent, toolRecord } from "jsx-ai";
+
+let context = readFileSync("context.md", "utf8");
+const message = "Fix the build.";
+const result = await runAgent({
+  history: contextHistory(context, message),          // one user message: the file, then the new message
+  buildPrompt: (messages) => contextPrompt({ system, tools: <Tools />, context, message, turn: messages.slice(1) }),
+  executeTool,
+});
+// When the turn ends, fold it into the file instead of keeping its messages.
+context = appendTurnRecord(context, {
+  at: startedAt, message, reply: result.steps.at(-1)?.response.text, ms: result.elapsedMs,
+  tokens: { input: result.usage.inputTokens + (result.usage.cacheReadTokens ?? 0), cached: result.usage.cacheReadTokens, output: result.usage.outputTokens },
+  tools: calls.map(c => toolRecord({ name: c.name, args: c.args, output: c.output, failed: c.failed, ms: c.ms })),
+});
+context = replaceContextSection(context, "memory", "New notes");   // e.g. from a checkpoint tool
+context = compactTurnRecords(context, { keep: 10 });                 // older turns become one line each in Earlier
+```
+
+| Function | Does |
+| --- | --- |
+| `parseContextFile(text)` / `renderContextFile(file)` | Split into `brief`, `memory`, `earlier`, `turns[]` and back (round-trips). |
+| `formatTurnRecord(turn, n)` / `appendTurnRecord(text, turn)` | Render a finished turn: message, each tool (input, outcome, duration, output size), reply, tokens and time. |
+| `toolRecord({ name, args, output, failed, ms })` | A tool record with a one-line input summary and `ok` / `timeout` / `error: …` outcome. |
+| `replaceContextSection` / `appendContextSection` | Rewrite or extend Brief, Working memory or Earlier. |
+| `compactTurnRecords(text, { keep, summary? })` | Keep the newest turns; move older ones into Earlier as the given summary or one generated line each. |
+| `contextRequestText` / `contextHistory` / `contextPrompt` | Build the single opening message, as text, as `runAgent` history, or as the full prompt with the turn's own tool messages. |
+
+Tool calls inside the current turn still travel as normal provider messages, so native tool calling and caching work unchanged; only finished turns are folded.
+
 ## API runtime: providers and strategies
 
 Provider routing is inferred from the model name unless you explicitly register/override a provider.

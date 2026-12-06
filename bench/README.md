@@ -8,7 +8,7 @@ Each strategy receives the same scenario, tool executor, model, temperature, ran
 
 The headline score comes from an independent evaluator over the final workspace. Intermediate behavior such as filenames, number of writes, planning style, or whether tools were batched does not directly earn points unless the task contract explicitly requires it.
 
-The `kv-store` scenario starts the generated Bun server and tests HTTP behavior, TTL expiration, deletion, listing, and SQLite persistence across a restart. The `ttl-cache` scenario imports the required public module and executes hidden behavioral checks. Both also include small static contract checks such as required technology/tests.
+The `kv-store` scenario starts the generated Bun server and tests HTTP behavior, TTL expiration, deletion, listing, and SQLite persistence across a restart. The `ttl-cache` scenario imports the required public module and executes hidden behavioral checks. Both also include small static contract checks such as the required technology and tests.
 
 ## Error accounting
 

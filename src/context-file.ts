@@ -11,7 +11,7 @@
  *
  * Layout (only these exact level-1 headings are structural; anything else is body text):
  *
- *   # Brief
+ *   # Brief            (left out when empty)
  *   # Working memory
  *   # Earlier
  *   # Previous turns
@@ -107,11 +107,13 @@ export function parseContextFile(text: string): ContextFile {
   return out;
 }
 
-/** Writes the sections back as one Markdown document. Empty sections keep their heading. */
+/** Writes the sections back as one Markdown document. Empty sections keep their heading, except an empty Brief:
+ * the file then opens with the working memory (facts about the agent's setup belong in the system text). */
 export function renderContextFile(file: Partial<ContextFile>): string {
   const parts: string[] = [];
   if (file.preamble?.trim()) parts.push(file.preamble.trim());
   for (const key of ORDER) {
+    if (key === "brief" && !file.brief?.trim()) continue;
     const body = key === "turns" ? (file.turns ?? []).map((t) => t.trim()).filter(Boolean).join("\n\n") : (file[key] ?? "").trim();
     parts.push(`# ${CONTEXT_HEADINGS[key]}` + (body ? "\n\n" + body : ""));
   }

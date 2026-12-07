@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { jsx } from "./jsx-runtime";
 import { callLLM, previewRequest } from "./llm";
+import { CLAUDE_CODE_INTRO } from "./providers/anthropic";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -12,7 +13,7 @@ afterEach(() => {
 const tree = () =>
   jsx("prompt", {
     children: [
-      jsx("system", { children: "You are Claude Code, Anthropic's official CLI for Claude.\n\nYou help with files." }),
+      jsx("system", { children: "You help with files." }),
       jsx("tool", {
         name: "run",
         description: "Run a shell command.",
@@ -54,6 +55,20 @@ describe("previewRequest", () => {
     expect(preview.tools.map((tool) => tool.schema)).toEqual(sent.tools.map((tool: any) => tool.input_schema));
     expect(preview.tools[0].schema.required).toEqual(["command"]);
     expect(preview.body?.tools).toEqual(sent.tools);
+    // The prompt never names Claude Code; jsx-ai adds the introduction for this login and says so.
+    expect(sent.system[0]).toEqual({ type: "text", text: CLAUDE_CODE_INTRO });
+    expect(preview.system.startsWith(CLAUDE_CODE_INTRO + "\n\nYou help with files.")).toBe(true);
+    expect(preview.added).toEqual([{ text: CLAUDE_CODE_INTRO, reason: "Claude Code login" }]);
+  });
+
+  it("adds no Claude Code introduction for an API key, and keeps one the caller wrote only once", async () => {
+    const options = { model: "claude-sonnet-5-5", apiKey: "k", runtime: "api" as const, retries: 0 };
+    const sent = await sentBody(options);
+    expect(JSON.stringify(sent.system)).not.toContain("Claude Code");
+    expect(previewRequest(tree(), options).added).toEqual([]);
+    process.env.JSX_AI_ANTHROPIC_AUTH = "claude-code";
+    const own = jsx("prompt", { children: [jsx("system", { children: CLAUDE_CODE_INTRO + "\n\nHi." }), jsx("message", { role: "user", children: "x" })] });
+    expect(previewRequest(own, options).systemBlocks).toEqual([{ type: "text", text: CLAUDE_CODE_INTRO }, { type: "text", text: "Hi." }]);
   });
 
   it("needs no API key", () => {
@@ -71,5 +86,7 @@ describe("previewRequest", () => {
       schema: expect.objectContaining({ type: "object", required: ["command"] }),
     });
     expect(preview.body).toBeUndefined();
+    expect(preview.added).toEqual([]);
+    expect(preview.system).not.toContain("Claude Code");
   });
 });

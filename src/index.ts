@@ -36,6 +36,9 @@ export type {
   CodexRuntimeOptions,
   PromptHook,
   PromptEvent,
+  RequestPreview,
+  RequestToolPreview,
+  AddedInstruction,
 } from "./llm";
 
 export {
@@ -110,7 +113,7 @@ export { Skill, UseSkillTool, parseSkillFile, resolveSkills } from "./skill";
 export type { SkillMeta } from "./skill";
 export { GeminiProvider } from "./providers/gemini";
 export { OpenAIProvider } from "./providers/openai";
-export { AnthropicProvider } from "./providers/anthropic";
+export { AnthropicProvider, CLAUDE_CODE_INTRO, claudeCodeLogin } from "./providers/anthropic";
 export type { Provider, ProviderRequest } from "./providers/provider";
 
 export type {

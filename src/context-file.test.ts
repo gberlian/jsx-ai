@@ -56,6 +56,12 @@ test("sections round-trip; quoted headings inside turns and unknown headings sta
   expect(appendContextSection(text, "earlier", "One more line")).toContain("# Earlier\n\nOne more line\n\n# Previous turns");
 });
 
+test("an empty Brief is left out, so the file opens with the working memory", () => {
+  const text = renderContextFile({ brief: "", memory: "Uses bun." });
+  expect(text).toBe("# Working memory\n\nUses bun.\n\n# Earlier\n\n# Previous turns\n");
+  expect(replaceContextSection(text, "brief", "Role: reviewer").startsWith("# Brief\n\nRole: reviewer\n\n# Working memory")).toBe(true);
+});
+
 test("compaction keeps the newest turns and writes the older ones into Earlier", () => {
   let text = renderContextFile({ brief: "b" });
   for (let i = 1; i <= 5; i++) text = appendTurnRecord(text, { ...turn, message: "message " + i, reply: "reply " + i, tools: [] });

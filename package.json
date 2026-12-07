@@ -1,6 +1,6 @@
 {
   "name": "jsx-ai",
-  "version": "0.23.0",
+  "version": "0.23.1",
   "description": "Composable JSX for structured LLM calls, tools, and agent loops across provider APIs and Codex",
   "type": "module",
   "main": "./dist/index.js",

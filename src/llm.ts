@@ -35,6 +35,7 @@ import type {
   ToolCall,
 } from "./types";
 import type { Provider, ProviderRequest } from "./providers/provider";
+import { CLAUDE_CODE_INTRO, claudeCodeLogin } from "./providers/anthropic";
 import { extract } from "./render";
 import { normalizePreparedPrompt, normalizePromptIR } from "./ir";
 import {
@@ -251,8 +252,17 @@ export interface RequestPreview {
   /** The system blocks as the provider body sends them (Anthropic), else one string. */
   systemBlocks: JsonObject[] | string;
   tools: RequestToolPreview[];
+  /** Text jsx-ai puts into the system instructions by itself (already part of `system`), with why: today only the
+   * Claude Code introduction, which the Claude Code login requires. Empty for an API key, OpenAI and Codex. */
+  added: AddedInstruction[];
   /** The provider request body (API runtime only). */
   body?: JsonObject;
+}
+
+/** System text the library adds on its own, and the reason (e.g. "Claude Code login"). */
+export interface AddedInstruction {
+  text: string;
+  reason: string;
 }
 
 export function previewRequest(
@@ -277,6 +287,7 @@ export function previewRequest(
       strategy: prompt.tools.length ? "codex-native-tools" : "codex-text",
       system,
       systemBlocks: system,
+      added: [],
       tools: prompt.tools.map((tool) => {
         const spec = dynamicToolForCodex(tool);
         return { name: spec.name, description: spec.description, schema: spec.inputSchema as JsonObject };
@@ -311,6 +322,7 @@ export function previewRequest(
     strategy: strategy.name,
     system,
     systemBlocks: blocks ?? system,
+    added: provider.name === "anthropic" && claudeCodeLogin() ? [{ text: CLAUDE_CODE_INTRO, reason: "Claude Code login" }] : [],
     tools: rawTools.flatMap((tool) =>
       Array.isArray(tool.functionDeclarations) ? (tool.functionDeclarations as JsonObject[]).map(toolPreview) : [toolPreview(tool)]),
     body,

@@ -272,8 +272,9 @@ export class AnthropicProvider implements Provider {
     const cache = process.env.JSX_AI_PROMPT_CACHE === "1";
     if (prepared.system) body.system = cache ? [{ type: "text", text: prepared.system, cache_control: { type: "ephemeral" } }] : prepared.system;
     // With the Claude Code login, the introduction goes first as its own system block, exactly as Claude Code sends it.
-    const intro = "You are Claude Code, Anthropic's official CLI for Claude.";
-    if (process.env.JSX_AI_ANTHROPIC_AUTH === "claude-code") {
+    // Callers never write it themselves: the same prompt then works unchanged with an API key, OpenAI or Codex.
+    const intro = CLAUDE_CODE_INTRO;
+    if (claudeCodeLogin()) {
       const rest = (prepared.system ?? "").startsWith(intro) ? (prepared.system ?? "").slice(intro.length).trim() : (prepared.system ?? "");
       body.system = [{ type: "text", text: intro }, ...(rest ? [{ type: "text", text: rest, ...(cache ? { cache_control: { type: "ephemeral" } } : {}) }] : [])];
     }
@@ -298,12 +299,19 @@ export class AnthropicProvider implements Provider {
   }
 }
 
+/** Anthropic accepts the Claude Code login (OAuth) only for requests whose system text opens with this line. jsx-ai
+ * adds it by itself for that login, and only for it (never for an API key, OpenAI or Codex). */
+export const CLAUDE_CODE_INTRO = "You are Claude Code, Anthropic's official CLI for Claude.";
+
+/** True when Anthropic calls sign in with the Claude Code login (JSX_AI_ANTHROPIC_AUTH=claude-code). */
+export const claudeCodeLogin = () => process.env.JSX_AI_ANTHROPIC_AUTH === "claude-code";
+
 /** JSX_AI_ANTHROPIC_AUTH=claude-code signs in with the Claude Code login on this machine (its OAuth access token in
  * ~/.claude/.credentials.json, re-read on every call so Claude Code's own refreshes apply), the way Claude Code itself
  * calls the API; otherwise the API key goes in x-api-key. */
 export function authHeaders(apiKey: string): Record<string, string> {
   const base = { "Content-Type": "application/json", "anthropic-version": "2023-06-01" };
-  if (process.env.JSX_AI_ANTHROPIC_AUTH !== "claude-code") return { ...base, "x-api-key": apiKey };
+  if (!claudeCodeLogin()) return { ...base, "x-api-key": apiKey };
   const file = process.env.JSX_AI_CLAUDE_CREDENTIALS || `${process.env.USERPROFILE || process.env.HOME}/.claude/.credentials.json`;
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { readFileSync } = require("node:fs") as typeof import("node:fs");

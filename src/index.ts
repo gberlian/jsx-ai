@@ -25,6 +25,7 @@ export {
   listStrategies,
   listProviders,
   registerHook,
+  previewRequest,
 } from "./llm";
 export type {
   CallOptions,

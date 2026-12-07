@@ -25,6 +25,7 @@ import {
 import type {
   ExtractedMessage,
   ExtractedPrompt,
+  JsonObject,
   JsxAiNode,
   LLMResponse,
   PreparedPrompt,
@@ -43,6 +44,7 @@ import {
 import {
   callCodexRuntime,
   callCodexTextRuntime,
+  dynamicToolForCodex,
   streamCodexTextRuntime,
   type CodexRuntimeOptions,
 } from "./runtimes/codex";
@@ -228,6 +230,107 @@ function resolveCall(
     prepared,
     request: provider.buildRequest(prepared, model, apiKey),
   };
+}
+
+/** One tool as the request sends it: its name, description and JSON input schema. */
+export interface RequestToolPreview {
+  name: string;
+  description: string;
+  schema: JsonObject;
+}
+
+/** What callLLM would send for this tree and options, without sending it: the system instructions and tool
+ * definitions exactly as the provider body (or the Codex runtime) carries them. Auth headers are left out. */
+export interface RequestPreview {
+  runtime: "api" | "codex";
+  provider: string;
+  model: string | null;
+  strategy: string;
+  /** The system text as sent; with several system blocks (Anthropic), joined by a blank line. */
+  system: string;
+  /** The system blocks as the provider body sends them (Anthropic), else one string. */
+  systemBlocks: JsonObject[] | string;
+  tools: RequestToolPreview[];
+  /** The provider request body (API runtime only). */
+  body?: JsonObject;
+}
+
+export function previewRequest(
+  tree: JsxAiNode,
+  options?: CallOptions,
+): RequestPreview {
+  const extracted = extract(tree);
+  const config = resolveRuntimeConfig(
+    {
+      ...(options?.runtime !== undefined ? { runtime: options.runtime } : {}),
+      ...(options?.model !== undefined ? { model: options.model } : {}),
+    },
+    extracted.model,
+  );
+  if (config.runtime === "codex") {
+    const prompt = withCallOverrides(extracted, options, config.model);
+    const system = prompt.system ?? "";
+    return {
+      runtime: "codex",
+      provider: "openai",
+      model: config.model ?? null,
+      strategy: prompt.tools.length ? "codex-native-tools" : "codex-text",
+      system,
+      systemBlocks: system,
+      tools: prompt.tools.map((tool) => {
+        const spec = dynamicToolForCodex(tool);
+        return { name: spec.name, description: spec.description, schema: spec.inputSchema as JsonObject };
+      }),
+    };
+  }
+  if (!config.model) {
+    throw new JsxAiError(
+      "INVALID_ARGUMENT",
+      'API runtime requires a model. Set JSX_AI_MODEL, <prompt model="...">, or callOptions.model.',
+    );
+  }
+  // The key only signs the request; a preview never sends it, so a missing key must not stop it.
+  const { strategy, provider, model, request } = resolveCall(extracted, config.model, {
+    ...options,
+    apiKey: options?.apiKey || "preview",
+  });
+  const body = request.body as JsonObject;
+  const raw = body.system;
+  const blocks = Array.isArray(raw) ? (raw as JsonObject[]) : null;
+  const system = blocks
+    ? blocks.map((block) => String(block.text ?? "")).join("\n\n")
+    : typeof raw === "string"
+      ? raw
+      : // OpenAI and Gemini carry the system text inside messages / systemInstruction.
+        systemFromBody(body);
+  const rawTools = Array.isArray(body.tools) ? (body.tools as JsonObject[]) : [];
+  return {
+    runtime: "api",
+    provider: provider.name,
+    model,
+    strategy: strategy.name,
+    system,
+    systemBlocks: blocks ?? system,
+    tools: rawTools.flatMap((tool) =>
+      Array.isArray(tool.functionDeclarations) ? (tool.functionDeclarations as JsonObject[]).map(toolPreview) : [toolPreview(tool)]),
+    body,
+  };
+}
+
+function systemFromBody(body: JsonObject): string {
+  const instruction = body.systemInstruction as { parts?: { text?: string }[] } | undefined;
+  if (instruction?.parts) return instruction.parts.map((part) => part.text ?? "").join("\n\n");
+  const messages = Array.isArray(body.messages) ? (body.messages as JsonObject[]) : [];
+  const first = messages.find((message) => message.role === "system" || message.role === "developer");
+  return typeof first?.content === "string" ? first.content : "";
+}
+
+function toolPreview(tool: JsonObject): RequestToolPreview {
+  // Anthropic: { name, description, input_schema }; OpenAI: { type: "function", function: { name, description, parameters } };
+  // Gemini: one entry per function declaration (flattened by the caller).
+  const fn = (tool.function as JsonObject | undefined) ?? tool;
+  const schema = (fn.input_schema ?? fn.parameters ?? {}) as JsonObject;
+  return { name: String(fn.name ?? ""), description: String(fn.description ?? ""), schema };
 }
 
 function requestInit(request: ProviderRequest): RequestInit {

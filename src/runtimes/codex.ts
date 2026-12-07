@@ -321,7 +321,7 @@ function attachmentForCodex(attachment: MessageAttachment): JsonObject {
   };
 }
 
-function dynamicToolForCodex(
+export function dynamicToolForCodex(
   tool: ExtractedPrompt["tools"][number],
 ): CodexDynamicToolSpec {
   return {

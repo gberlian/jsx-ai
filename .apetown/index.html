@@ -20,8 +20,8 @@ code{background:#f2f2f2;padding:1px 4px;border-radius:3px}
 <h2>Where it stands</h2>
 <ul>
 <li>Local version <code>0.23.0</code>; npm latest is <code>0.22.0</code>, so the newest version is not yet published.</li>
-<li class="fail">Requirement failing: Context file rendering and the one-message request.</li>
-<li class="fail">Requirement failing: nice readme (the README check reports 1 problem).</li>
+<li class="ok">Requirement passing: Context file rendering and the one-message request (new wire-level test in test/context-request.test.ts: OpenAI and Anthropic bodies carry exactly one user message holding the context file).</li>
+<li class="ok">Requirement passing: nice readme (intro paragraph merged, example commands match package.json).</li>
 <li>Restored after the 3 Dec folder wipe and pushed to GitHub. Finding the cause of the wipe is still open.</li>
 <li>GitHub Pages is not enabled (the page returns 404), so there is no Pages site to show.</li>
 </ul>

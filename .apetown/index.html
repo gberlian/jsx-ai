@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>jsx-ai</title>
+<style>
+body{font:15px/1.5 system-ui,sans-serif;max-width:980px;margin:24px auto;padding:0 16px;color:#1b1f24}
+h1{margin:0}h2{margin-top:28px;border-bottom:1px solid #ddd;padding-bottom:4px}
+.links a{display:inline-block;margin:4px 8px 4px 0;padding:6px 12px;border:1px solid #888;border-radius:6px;text-decoration:none;color:#0b57d0}
+.fail{color:#b00020}.note{color:#555;font-size:13px}
+iframe{width:100%;height:520px;border:1px solid #ccc;border-radius:6px}
+code{background:#f2f2f2;padding:1px 4px;border-radius:3px}
+</style></head><body>
+<h1>jsx-ai</h1>
+<p><b>JSX for structured LLM programs.</b> Compose system instructions, messages, tools and schemas as JSX, then run the same program through provider APIs or a local Codex runtime. It is the one place where Apetown's model calls are built, including the one-message context request.</p>
+<div class="links">
+<a href="https://www.npmjs.com/package/jsx-ai">npm package</a>
+<a href="https://github.com/gberlian/jsx-ai">GitHub repository</a>
+<a href="https://github.com/gberlian/jsx-ai#readme">GitHub README</a>
+<a href="https://cdn.jsdelivr.net/npm/jsx-ai/">Package files (CDN)</a>
+</div>
+
+<h2>Where it stands</h2>
+<ul>
+<li>Local version <code>0.23.0</code>; npm latest is <code>0.22.0</code>, so the newest version is not yet published.</li>
+<li class="fail">Requirement failing: Context file rendering and the one-message request.</li>
+<li class="fail">Requirement failing: nice readme (the README check reports 1 problem).</li>
+<li>Restored after the 3 Dec folder wipe and pushed to GitHub. Finding the cause of the wipe is still open.</li>
+<li>GitHub Pages is not enabled (the page returns 404), so there is no Pages site to show.</li>
+</ul>
+
+<h2>npm package (live files)</h2>
+<p class="note">npmjs.com and github.com refuse to be shown inside a frame, so the frame below shows the published package files through the jsDelivr CDN. Use the buttons above for the real npm and GitHub pages.</p>
+<iframe src="https://cdn.jsdelivr.net/npm/jsx-ai/" title="jsx-ai npm package files"></iframe>
+
+<h2>README (from the published package)</h2>
+<iframe src="https://cdn.jsdelivr.net/npm/jsx-ai/README.md" title="jsx-ai README"></iframe>
+
+<h2>Files</h2>
+<ul>
+<li><code>src/</code>: the library and its tests</li>
+<li><code>examples/</code>: agent examples</li>
+<li><code>bench/</code>: benchmark scenarios and skills</li>
+<li><code>test/</code>, <code>scripts/</code>: tests and build helpers</li>
+<li><code>README.md</code>, <code>FIXES.md</code>, <code>VERIFICATION.md</code>, <code>package.json</code></li>
+</ul>
+</body></html>

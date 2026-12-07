@@ -41,7 +41,7 @@ async function load() {
   if (commits.value?.[0]) facts.set("On GitHub", [commits.value[0].sha.slice(0, 7) + " · " + day(commits.value[0].commit.committer.date),
     s?.commit && commits.value[0].sha === s.commit.hash ? "pass" : "wait"]);
   if (s?.requirements?.total) facts.set("Checks", [s.requirements.passing + " passing · " + s.requirements.failing + " failing · " + s.requirements.inbox + " not checked",
-    s.requirements.failing ? "fail" : "pass"]);
+    s.requirements.failing ? "fail" : s.requirements.passing === s.requirements.total ? "pass" : "wait"]);
   showFacts();
   const word = { passing: ["Passing", "pass"], failing: ["Failing", "fail"], inbox: ["No check yet", "wait"] };
   if (s) document.getElementById("requirements").replaceChildren(...s.requirements.cards.map(c => { const [w, cls] = word[c.lane] || word.inbox;

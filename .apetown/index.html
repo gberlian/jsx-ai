@@ -1,46 +1,54 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>jsx-ai</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>jsx-ai</title>
 <style>
-body{font:15px/1.5 system-ui,sans-serif;max-width:980px;margin:24px auto;padding:0 16px;color:#1b1f24}
-h1{margin:0}h2{margin-top:28px;border-bottom:1px solid #ddd;padding-bottom:4px}
-.links a{display:inline-block;margin:4px 8px 4px 0;padding:6px 12px;border:1px solid #888;border-radius:6px;text-decoration:none;color:#0b57d0}
-.fail{color:#b00020}.note{color:#555;font-size:13px}
-iframe{width:100%;height:520px;border:1px solid #ccc;border-radius:6px}
-code{background:#f2f2f2;padding:1px 4px;border-radius:3px}
+:root { color-scheme: light dark; --text:#1b1b1b; --mute:#6b6b6b; --rule:#e2e2e2; --pass:#1f7a3d; --fail:#b3261e; }
+@media (prefers-color-scheme: dark) { :root { --text:#e8e8e8; --mute:#9a9a9a; --rule:#333; --pass:#6cc58a; --fail:#ff8a80; } }
+body { margin:0; padding:20px clamp(14px,3vw,28px) 32px; font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--text); background:transparent; }
+h1 { font-size:22px; margin:0 0 6px; } h2 { font-size:15px; margin:22px 0 6px; }
+p { margin:0 0 4px; max-width:72ch; } a { color:inherit; text-underline-offset:3px; }
+.mute, small { color:var(--mute); } .pass { color:var(--pass); } .fail { color:var(--fail); } .wait { color:var(--mute); }
+dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:3px 14px; margin:14px 0 0; } dt { color:var(--mute); } dd { margin:0; overflow-wrap:anywhere; }
+ul { list-style:none; margin:0; padding:0; border-top:1px solid var(--rule); }
+li { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 14px; padding:7px 0; border-bottom:1px solid var(--rule); }
+nav a { margin-right:14px; }
+iframe { width:100%; height:min(60vh,520px); border:1px solid var(--rule); border-radius:6px; background:#fff; }
 </style></head><body>
 <h1>jsx-ai</h1>
-<p><b>JSX for structured LLM programs.</b> Compose system instructions, messages, tools and schemas as JSX, then run the same program through provider APIs or a local Codex runtime. It is the one place where Apetown's model calls are built, including the one-message context request.</p>
-<div class="links">
-<a href="https://www.npmjs.com/package/jsx-ai">npm package</a>
-<a href="https://github.com/gberlian/jsx-ai">GitHub repository</a>
-<a href="https://github.com/gberlian/jsx-ai#readme">GitHub README</a>
-<a href="https://cdn.jsdelivr.net/npm/jsx-ai/">Package files (CDN)</a>
-</div>
-
-<h2>Where it stands</h2>
-<ul>
-<li>Local version <code>0.23.0</code>; npm latest is <code>0.22.0</code>, so the newest version is not yet published.</li>
-<li class="ok">Requirement passing: Context file rendering and the one-message request (new wire-level test in test/context-request.test.ts: OpenAI and Anthropic bodies carry exactly one user message holding the context file).</li>
-<li class="ok">Requirement passing: nice readme (intro paragraph merged, example commands match package.json).</li>
-<li class="ok">Also passing, 8 added checks: provider wire contracts (46 tests), typed errors, agent loop, prompt IR and public calls, Codex runtime, package surface (exports bundle, 17 public names, version matches) and the full suite (217 tests).</li>
-<li class="fail">Failing: the published versions differ. npm latest is 0.22.0 while package.json says 0.23.0. It passes once 0.23.0 is published to npm.</li>
-<li>Restored after the 3 Dec folder wipe and pushed to GitHub. Finding the cause of the wipe is still open.</li>
-<li>GitHub Pages is not enabled (the page returns 404), so there is no Pages site to show.</li>
-</ul>
-
-<h2>npm package (live files)</h2>
-<p class="note">npmjs.com and github.com refuse to be shown inside a frame, so the frame below shows the published package files through the jsDelivr CDN. Use the buttons above for the real npm and GitHub pages.</p>
-<iframe src="https://cdn.jsdelivr.net/npm/jsx-ai/" title="jsx-ai npm package files"></iframe>
-
-<h2>README (from the published package)</h2>
-<iframe src="https://cdn.jsdelivr.net/npm/jsx-ai/README.md" title="jsx-ai README"></iframe>
-
-<h2>Files</h2>
-<ul>
-<li><code>src/</code>: the library and its tests</li>
-<li><code>examples/</code>: agent examples</li>
-<li><code>bench/</code>: benchmark scenarios and skills</li>
-<li><code>test/</code>, <code>scripts/</code>: tests and build helpers</li>
-<li><code>README.md</code>, <code>FIXES.md</code>, <code>VERIFICATION.md</code>, <code>package.json</code></li>
-</ul>
+<p>JSX for structured LLM programs: system text, messages, tools and schemas as JSX, run through provider APIs or a local Codex runtime.</p>
+<nav><a href="https://www.npmjs.com/package/jsx-ai" target="_blank" rel="noopener">npm</a><a href="https://github.com/gberlian/jsx-ai" target="_blank" rel="noopener">GitHub</a></nav>
+<dl id="facts"></dl>
+<h2>Requirements</h2><ul id="requirements"></ul>
+<h2>Latest commits on GitHub</h2><ul id="commits"></ul>
+<h2>Published package</h2>
+<iframe src="https://cdn.jsdelivr.net/npm/jsx-ai/" title="jsx-ai files on npm"></iframe>
+<script>
+// Everything below is read on load and every 60 s: the board's status, the npm registry and the GitHub API.
+const REPO = "gberlian/jsx-ai", NPM = "jsx-ai";
+const day = iso => new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const el = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text ?? ""; if (cls) e.className = cls; return e; };
+const json = url => fetch(url, { cache: "no-store" }).then(r => r.ok ? r.json() : Promise.reject(r.status));
+const facts = new Map();
+const showFacts = () => document.getElementById("facts").replaceChildren(...[...facts].flatMap(([k, [v, cls]]) => [el("dt", k), el("dd", v, cls)]));
+const row = (left, right, cls, href) => { const li = el("li"), a = href ? Object.assign(el("a", left), { href, target: "_blank", rel: "noopener" }) : el("span", left);
+  li.append(a, el("span", right, cls)); return li; };
+async function load() {
+  const [status, npm, commits] = await Promise.allSettled([json("../../status"), json("https://registry.npmjs.org/" + NPM),
+    json("https://api.github.com/repos/" + REPO + "/commits?per_page=5")]);
+  const s = status.value, n = npm.value, local = s?.package?.version, latest = n?.["dist-tags"]?.latest;
+  if (local) facts.set("In the repository", [local]);
+  if (latest) facts.set("On npm", [latest + " · " + day(n.time[latest]), latest === local ? "pass" : "fail"]);
+  if (commits.value?.[0]) facts.set("On GitHub", [commits.value[0].sha.slice(0, 7) + " · " + day(commits.value[0].commit.committer.date),
+    s?.commit && commits.value[0].sha === s.commit.hash ? "pass" : "wait"]);
+  if (s?.requirements?.total) facts.set("Checks", [s.requirements.passing + " passing · " + s.requirements.failing + " failing · " + s.requirements.inbox + " not checked",
+    s.requirements.failing ? "fail" : "pass"]);
+  showFacts();
+  const word = { passing: ["Passing", "pass"], failing: ["Failing", "fail"], inbox: ["No check yet", "wait"] };
+  if (s) document.getElementById("requirements").replaceChildren(...s.requirements.cards.map(c => { const [w, cls] = word[c.lane] || word.inbox;
+    return row(c.text, w + (c.at ? " · " + day(c.at) : ""), cls); }));
+  if (commits.value) document.getElementById("commits").replaceChildren(...commits.value.map(c =>
+    row(c.commit.message.split("\n")[0].slice(0, 140), day(c.commit.committer.date), "mute", c.html_url)));
+}
+load(); setInterval(load, 60_000);
+</script>
 </body></html>

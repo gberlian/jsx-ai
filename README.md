@@ -1,8 +1,6 @@
 # jsx-ai
 
-**JSX for structured LLM programs.**
-
-`jsx-ai` lets you compose system instructions, messages, tools, schemas, and agent conversations as JSX, then run the same program through provider APIs or a local Codex runtime.
+**JSX for structured LLM programs.** `jsx-ai` lets you compose system instructions, messages, tools, schemas, and agent conversations as JSX, then run the same program through provider APIs or a local Codex runtime.
 
 ```tsx
 // @jsxImportSource jsx-ai
@@ -93,13 +91,13 @@ No API key needed: the same agent program, [`examples/own-login.tsx`](examples/o
 ```powershell
 $env:JSX_AI_ANTHROPIC_AUTH = "claude-code"
 # $env:JSX_AI_ANTHROPIC_BASE_URL = "http://127.0.0.1:5190/anthropic"   # optional relay
-bun run examples/own-login.tsx --runtime claude --model claude-sonnet-5-5
+bun examples/own-login.tsx --runtime claude --model claude-sonnet-5-5
 ```
 
 ```bash
 export JSX_AI_ANTHROPIC_AUTH=claude-code
 # export JSX_AI_ANTHROPIC_BASE_URL=http://127.0.0.1:5190/anthropic     # optional relay
-bun run examples/own-login.tsx --runtime claude --model claude-sonnet-5-5
+bun examples/own-login.tsx --runtime claude --model claude-sonnet-5-5
 ```
 
 (The example sets `JSX_AI_ANTHROPIC_AUTH=claude-code` itself when you pass `--runtime claude`. Your own programs need the variable.) In your own code, the call options are `{ runtime: "api", provider: "anthropic", model, apiKey: "claude-code-login" }`. The `apiKey` value is only a placeholder that stops jsx-ai from looking for `ANTHROPIC_API_KEY`; the login token is what gets sent.
@@ -111,13 +109,13 @@ Log in once with `codex login`, through the package, then pick the Codex runtime
 ```powershell
 bunx @openai/codex login
 $env:JSX_AI_RUNTIME = "codex"
-bun run examples/own-login.tsx --runtime codex
+bun examples/own-login.tsx --runtime codex
 ```
 
 ```bash
 bunx @openai/codex login
 export JSX_AI_RUNTIME=codex
-bun run examples/own-login.tsx --runtime codex
+bun examples/own-login.tsx --runtime codex
 ```
 
 If Codex answers `model ... is not supported when using Codex with a ChatGPT account`, the model in your Codex config (`~/.codex/config.toml`) or the one you passed is not in your plan: pass `--model` with one your ChatGPT plan includes, or fix the config.
@@ -127,9 +125,9 @@ If Codex answers `model ... is not supported when using Codex with a ChatGPT acc
 `--check` only works out the configuration and prints one line. It calls no model:
 
 ```text
-$ bun run examples/own-login.tsx --runtime claude --model claude-sonnet-5-5 --check
+$ bun examples/own-login.tsx --runtime claude --model claude-sonnet-5-5 --check
 runtime=claude model=claude-sonnet-5-5 auth=claude-code
-$ bun run examples/own-login.tsx --runtime codex --check
+$ bun examples/own-login.tsx --runtime codex --check
 runtime=codex model=codex-default auth=codex-login
 ```
 

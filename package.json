@@ -41,6 +41,7 @@
     "example:own-login": "bun run examples/own-login.tsx",
     "example:streaming": "bun run examples/streaming-agent.tsx",
     "example:text-stream": "bun run examples/text-stream.ts",
+    "example:fish": "bun run examples/fish-voice.tsx",
     "example:image": "bun run examples/codex-image-agent.tsx",
     "example:stagehand": "bun run examples/stagehand-v4-codex-agent.tsx",
     "example:browser": "bun run examples/stagehand-v4-codex-agent.tsx",

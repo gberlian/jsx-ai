@@ -1,6 +1,6 @@
 {
   "name": "jsx-ai",
-  "version": "0.23.1",
+  "version": "0.23.2",
   "description": "Composable JSX for structured LLM calls, tools, and agent loops across provider APIs and Codex",
   "type": "module",
   "main": "./dist/index.js",
@@ -71,7 +71,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/7flash/jsx-ai"
+    "url": "git+https://github.com/gberlian/jsx-ai.git"
   },
   "author": "7flash",
   "devDependencies": {

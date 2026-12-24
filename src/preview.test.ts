@@ -1,13 +1,23 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { jsx } from "./jsx-runtime";
 import { callLLM, previewRequest } from "./llm";
 import { CLAUDE_CODE_INTRO } from "./providers/anthropic";
 
 const realFetch = globalThis.fetch;
+// A login file of the test's own, so the result does not depend on who is signed in on this machine.
+const loginDir = mkdtempSync(join(tmpdir(), "jsx-ai-login-"));
+const loginFile = join(loginDir, "credentials.json");
+writeFileSync(loginFile, JSON.stringify({ claudeAiOauth: { accessToken: "test-token" } }));
+beforeEach(() => { process.env.JSX_AI_CLAUDE_CREDENTIALS = loginFile; });
+afterAll(() => rmSync(loginDir, { recursive: true, force: true }));
 afterEach(() => {
   globalThis.fetch = realFetch;
   delete process.env.JSX_AI_PROMPT_CACHE;
   delete process.env.JSX_AI_ANTHROPIC_AUTH;
+  delete process.env.JSX_AI_CLAUDE_CREDENTIALS;
 });
 
 const tree = () =>

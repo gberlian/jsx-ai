@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import {
   HttpError,
@@ -63,7 +64,9 @@ export interface FailoverOptions {
   /** The approved subscription relay. Without it the app stops when the paid API is used up. */
   subscription?: {
     relayUrl: string;
-    relayKey: string;
+    /** The key itself, or relayKeyFile: a file only this app's account can read. */
+    relayKey?: string;
+    relayKeyFile?: string;
     limits: readonly SubscriptionLimit[];
   };
   onEvent?: (event: FailoverEvent) => void;
@@ -230,6 +233,14 @@ function usedNothing(error: unknown): boolean {
   return isJsxAiError(error, "INVALID_ARGUMENT");
 }
 
+function readKey(path: string): string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    throw invalid(`subscription.relayKeyFile cannot be read`);
+  }
+}
+
 function checkOptions(options?: CallOptions): void {
   if (options?.runtime !== undefined && options.runtime !== "api") throw invalid(`only the API runtime is supported`);
   if (options?.provider !== undefined && options.provider !== "anthropic") throw invalid(`only Anthropic models are supported`);
@@ -255,7 +266,7 @@ export function createFailover(options: FailoverOptions): Failover {
     limits: ledgerLimits("api.limits", options.api.limits, ["usd"]),
   };
   const relay = options.subscription && {
-    key: options.subscription.relayKey,
+    key: (options.subscription.relayKey ?? (options.subscription.relayKeyFile ? readKey(options.subscription.relayKeyFile) : "")).trim(),
     url: address("subscription.relayUrl", options.subscription.relayUrl),
     limits: ledgerLimits("subscription.limits", options.subscription.limits, ["requests", "tokens"]),
   };
@@ -345,6 +356,9 @@ export function createFailover(options: FailoverOptions): Failover {
       });
     } catch (error) {
       failure = error;
+      if (provider.route === "subscription" && error instanceof HttpError && error.relayReason === "app_allowance") {
+        throw new LimitReachedError(app, "subscription", "the subscription allowance of the app is used up", error.retryAt, { cause: error }, "app_allowance");
+      }
       throw error;
     } finally {
       close(provider, failure);
@@ -365,7 +379,7 @@ export function createFailover(options: FailoverOptions): Failover {
         if (error instanceof LimitReachedError) {
           reason = "api_limit";
           retryAt = error.retryAt;
-        } else if (!provider.began && isCreditExhausted(error)) {
+        } else if (!provider.began && (isCreditExhausted(error) || (error instanceof HttpError && error.status === 401))) {
           const until = (retryAt = Date.now() + cooldownMs);
           quietly(() => ledger.rest(until));
         } else throw error;
@@ -385,7 +399,8 @@ export function createFailover(options: FailoverOptions): Failover {
     } catch (error) {
       if (!(error instanceof LimitReachedError)) throw error;
       const times = [retryAt, error.retryAt].filter((at): at is number => at !== undefined);
-      throw stop("subscription", `${paid} and ${error.detail}`, times.length ? Math.min(...times) : undefined, error);
+      const limit = stop("subscription", `${paid} and ${error.detail}`, times.length ? Math.min(...times) : undefined, error);
+      throw error.relayReason ? new LimitReachedError(app, "subscription", limit.detail, limit.retryAt, { cause: error }, error.relayReason) : limit;
     }
   }
 
@@ -467,7 +482,7 @@ export function failoverFromEnv(
     if (!value) throw invalid(`${name} is not set`);
     return value;
   };
-  const usesRelay = ["JSX_AI_RELAY_URL", "JSX_AI_RELAY_KEY", "JSX_AI_SUBSCRIPTION_LIMITS"].some((name) => env[name]?.trim());
+  const usesRelay = ["JSX_AI_RELAY_URL", "JSX_AI_RELAY_KEY", "JSX_AI_RELAY_KEY_FILE", "JSX_AI_SUBSCRIPTION_LIMITS"].some((name) => env[name]?.trim());
   return createFailover({
     app: need("JSX_AI_APP"),
     ledger: need("JSX_AI_LEDGER"),
@@ -478,7 +493,7 @@ export function failoverFromEnv(
     },
     ...(usesRelay ? { subscription: {
       relayUrl: need("JSX_AI_RELAY_URL"),
-      relayKey: need("JSX_AI_RELAY_KEY"),
+      ...(env.JSX_AI_RELAY_KEY_FILE?.trim() ? { relayKeyFile: env.JSX_AI_RELAY_KEY_FILE.trim() } : { relayKey: need("JSX_AI_RELAY_KEY") }),
       limits: limitsFromEnv("JSX_AI_SUBSCRIPTION_LIMITS", need("JSX_AI_SUBSCRIPTION_LIMITS")),
     } } : {}),
     ...extra,

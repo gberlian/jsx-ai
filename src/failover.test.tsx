@@ -1,6 +1,6 @@
 /** @jsxImportSource jsx-ai */
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runAgent } from "./agent";
@@ -133,7 +133,6 @@ describe("when the paid API is used up", () => {
 test("unrelated errors reach the caller and are sent once", async () => {
   const errors = [
     refuse(400, "invalid_request_error", "messages: your credit balance is too low is what the user wrote"),
-    refuse(401, "authentication_error", "invalid x-api-key"),
     refuse(403, "permission_error", "no access"),
     refuse(429, "rate_limit_error", "Slow down"),
     refuse(500, "api_error", "Internal error"),
@@ -149,7 +148,7 @@ test("unrelated errors reach the caller and are sent once", async () => {
     return answer();
   };
   expect(await ask(app, { timeoutMs: 40 })).toBe("REQUEST_TIMEOUT");
-  expect(api.seen).toHaveLength(7);
+  expect(api.seen).toHaveLength(6);
   expect(relay.seen).toHaveLength(0);
   // The 500 and the timeout may have been billed, so both stay booked at their worst case.
   expect(app.usage().api[0]).toMatchObject({ requests: 2, unsettled: 2 });
@@ -311,4 +310,35 @@ test("settings come from the server and unsafe ones are refused", async () => {
     { JSX_AI_RELAY_URL: "http://relay.example" }, { JSX_AI_RELAY_KEY: "" }, { JSX_AI_SUBSCRIPTION_LIMITS: "" }];
   for (const change of bad) expect(() => failoverFromEnv({}, { ...env, ...change })).toThrow("Failover");
   expect(await ask(policy(), { apiKey: "another" })).toBe("INVALID_ARGUMENT");
+});
+
+describe("the approved relay's answers", () => {
+  test("an used-up app allowance is a limit error with the reason and the reset time", async () => {
+    api.handler = noCredit;
+    relay.handler = () => new Response(JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "used up" } }),
+      { status: 429, headers: { "x-relay-reason": "app_allowance", "retry-after": "3600", "x-should-retry": "false" } });
+    const app = policy();
+    const error: any = await app.callText(MODEL, hi).catch((e) => e);
+    expect(error).toBeInstanceOf(LimitReachedError);
+    expect(error.relayReason).toBe("app_allowance");
+    expect(error.retryAt).toBeGreaterThan(Date.now());
+    expect(relay.seen).toHaveLength(1);
+  });
+
+  test("a refused paid key moves the call to the relay once", async () => {
+    api.handler = () => refuse(401, "authentication_error", "invalid x-api-key");
+    expect(await ask(policy())).toBe("ok");
+    expect([api.seen.length, relay.seen.length]).toEqual([1, 1]);
+  });
+
+  test("the relay key can be read from a file", async () => {
+    const file = join(folder, "key");
+    writeFileSync(file, "file-key\n");
+    api.handler = noCredit;
+    const app = createFailover({ app: "app-f", ledger: join(folder, "u.sqlite"),
+      api: { apiKey: "paid-key", baseUrl: api.url, limits: [{ windowMs: HOUR, usd: 1 }] },
+      subscription: { relayUrl: relay.url, relayKeyFile: file, limits: [{ windowMs: HOUR, requests: 5 }] } });
+    expect(await ask(app)).toBe("ok");
+    expect(relay.seen[0]!.headers.get("x-api-key")).toBe("file-key");
+  });
 });

@@ -153,7 +153,7 @@ async function requestWithRetry<T>(
 
 async function requireOk(response: Response, label: string): Promise<Response> {
   if (response.ok) return response;
-  throw providerHttpError(label, response.status, await response.text());
+  throw providerHttpError(label, response.status, await response.text(), response.headers);
 }
 
 export async function requestJson(

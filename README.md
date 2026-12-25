@@ -663,7 +663,7 @@ ai.usage()                                       // requests, tokens and USD in 
 | `JSX_AI_LEDGER` | `/var/lib/my-app/usage.sqlite` | usage file on a local disk, outside the folder a release replaces |
 | `ANTHROPIC_API_KEY` | | the paid key |
 | `JSX_AI_API_LIMITS` | `0.5 usd/1h, 3 usd/24h` | paid limits; `0 usd/24h` never uses the paid API |
-| `JSX_AI_RELAY_URL`, `JSX_AI_RELAY_KEY` | `https://relay.example` | the approved relay; without it the app stops instead of switching |
+| `JSX_AI_RELAY_URL`, `JSX_AI_RELAY_KEY` or `JSX_AI_RELAY_KEY_FILE` | `https://relay.example` | the approved relay and its key (a value, or the path of a file only this app can read); without it the app stops instead of switching. A refused relay allowance is a `LimitReachedError` with `relayReason` and `retryAt` |
 | `JSX_AI_SUBSCRIPTION_LIMITS` | `60 requests/1h, 2000000 tokens/24h` | subscription limits, required with a relay |
 | `JSX_AI_COOLDOWN_MS` | `600000` | rest of the paid API after its credit ran out; then one call tries it again |
 

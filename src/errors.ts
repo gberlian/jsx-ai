@@ -28,6 +28,10 @@ export class JsxAiError extends Error {
 export class HttpError extends JsxAiError {
   readonly status: number;
   readonly responseBody: string;
+  /** The x-relay-reason header of the approved subscription relay, when it sent one. */
+  relayReason?: string;
+  /** Epoch milliseconds from the retry-after header, when the answer had one. */
+  retryAt?: number;
 
   constructor(label: string, status: number, responseBody: string) {
     super(
@@ -75,7 +79,21 @@ export function providerHttpError(
   label: string,
   status: number,
   body: string,
+  headers?: Headers,
 ): HttpError {
+  const error = mapHttpError(label, status, body);
+  const reason = headers?.get("x-relay-reason");
+  if (reason) error.relayReason = reason;
+  const wait = headers?.get("retry-after");
+  if (wait) {
+    const seconds = Number(wait);
+    const at = Number.isFinite(seconds) ? Date.now() + seconds * 1000 : Date.parse(wait);
+    if (Number.isFinite(at)) error.retryAt = at;
+  }
+  return error;
+}
+
+function mapHttpError(label: string, status: number, body: string): HttpError {
   let code = "";
   let message = "";
   try {
@@ -186,6 +204,8 @@ export class LimitReachedError extends JsxAiError {
     /** Epoch milliseconds when a call may work again; undefined when no waiting helps. */
     readonly retryAt?: number,
     options?: ErrorOptions,
+    /** x-relay-reason of the relay refusal, e.g. app_allowance. */
+    readonly relayReason?: string,
   ) {
     super("LIMIT_REACHED", `${app}: ${detail}`, options);
     this.name = "LimitReachedError";

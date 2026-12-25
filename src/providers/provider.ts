@@ -9,6 +9,8 @@ export interface ProviderRequest {
   url: string;
   headers: Record<string, string>;
   body: JsonObject;
+  /** "manual": a redirect is an error, so the key never follows one to another address. */
+  redirect?: "manual";
 }
 
 /** Provider backend: canonical prepared prompt ↔ provider wire protocol. */

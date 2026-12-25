@@ -637,6 +637,54 @@ Useful environment variables:
 
 ---
 
+## Limits and subscription fallback
+
+`createFailover()` gives one app hard limits. Its calls use the paid Anthropic API first and move to an approved subscription relay only when Anthropic says the credit or spend limit is used up, or when the app reaches its own paid limit. It is opt-in: `callLLM`, `callText` and `streamLLM` imported directly work as before.
+
+```tsx
+import { failoverFromEnv, LimitReachedError } from "jsx-ai"
+
+const ai = failoverFromEnv({ onEvent: event => console.info(JSON.stringify(event)) })   // once per process
+
+try {
+  const result = await ai.callLLM(tree, { model: "claude-haiku-5-5", maxTokens: 800 })
+} catch (error) {
+  if (error instanceof LimitReachedError) showPause(error.retryAt)   // epoch ms, undefined when waiting does not help
+  else throw error
+}
+
+await runAgent({ ...agent, call: ai.callLLM })   // stops with reason "limit_reached", history intact
+ai.usage()                                       // requests, tokens and USD in every window
+```
+
+| Server setting | Example | Meaning |
+|---|---|---|
+| `JSX_AI_APP` | `my-app` | owner of the limits; never take it from a request |
+| `JSX_AI_LEDGER` | `/var/lib/my-app/usage.sqlite` | usage file on a local disk, outside the folder a release replaces |
+| `ANTHROPIC_API_KEY` | | the paid key |
+| `JSX_AI_API_LIMITS` | `0.5 usd/1h, 3 usd/24h` | paid limits; `0 usd/24h` never uses the paid API |
+| `JSX_AI_RELAY_URL`, `JSX_AI_RELAY_KEY` | `https://relay.example` | the approved relay; without it the app stops instead of switching |
+| `JSX_AI_SUBSCRIPTION_LIMITS` | `60 requests/1h, 2000000 tokens/24h` | subscription limits, required with a relay |
+| `JSX_AI_COOLDOWN_MS` | `600000` | rest of the paid API after its credit ran out; then one call tries it again |
+
+`createFailover({ app, ledger, api, subscription, cooldownMs, onEvent })` takes the same values in code, plus `api.prices` for models without a built-in price.
+
+| Situation | Result |
+|---|---|
+| Credit or Anthropic spend limit used up | same request once on the relay |
+| App's paid limit reached | relay, nothing sent to the paid API |
+| Subscription limit reached | `LimitReachedError`, nothing sent |
+| Rate limit, overload, timeout, refused key, invalid request | the error, no switch and no retry |
+| Failure after a stream or answer began | the error, no switch |
+
+- Each request is booked at its worst case (prompt bytes plus `maxTokens`) before it is sent and corrected from the reported usage. A small `maxTokens` lets more calls run at once under a limit.
+- A request whose real usage never becomes known, such as a timeout, stays booked at its worst case.
+- Limits are shared by every process that uses the same `JSX_AI_APP` and `JSX_AI_LEDGER`. Two machines have two ledgers and so two allowances.
+- `usage()` and `onEvent` contain no prompts, answers or keys.
+- Anthropic models on the API runtime only. Needs Bun, or Node 22.13, 23.4 or newer.
+
+---
+
 ## Observability
 
 The core library is silent: it does not print routine logs and does not import `measure-fn`.
@@ -866,6 +914,8 @@ import {
   RequestTimeoutError,
   ResponseParseError,
   TransportError,
+  LimitReachedError,
+  isCreditExhausted,
   isJsxAiError,
 } from "jsx-ai"
 ```

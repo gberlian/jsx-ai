@@ -1,0 +1,49 @@
+# How jsx-ai works
+
+jsx-ai turns a JSX prompt into a model request and returns text, tool calls and usage. It is a library: it runs no service.
+
+## One call
+
+![[../src/llm.ts#callLLM]]
+
+![[../src/llm.ts#resolveCall]]
+
+![[../src/internal/transport.ts#requestWithRetry]]
+
+![[../src/providers/anthropic.ts#AnthropicProvider]]
+
+## The agent loop
+
+![[../src/agent.ts#runAgent]]
+
+## Limits and subscription fallback
+
+![[../README.md#Limits and subscription fallback]]
+
+### Which route a call takes
+
+![[../src/failover.ts#createFailover]]
+
+![[../src/errors.ts#isCreditExhausted]]
+
+### Booking and settling a request
+
+![[../src/failover.ts#RoutedProvider]]
+
+![[../src/failover/prices.ts#worstCase]]
+
+![[../src/failover/prices.ts#costNano]]
+
+![[../src/failover/prices.ts#ANTHROPIC_PRICES]]
+
+### The usage file
+
+![[../src/failover/ledger.ts#Ledger]]
+
+### Server settings
+
+![[../src/failover.ts#failoverFromEnv]]
+
+## ChatGPT login
+
+![[codex-direct.md]]

@@ -10,7 +10,8 @@ export type JsxAiErrorCode =
   | "ABORTED"
   | "UNSUPPORTED_CAPABILITY"
   | "MISSING_RUNTIME_DEPENDENCY"
-  | "RUNTIME_ERROR";
+  | "RUNTIME_ERROR"
+  | "LIMIT_REACHED";
 
 /** Stable base error for failures originating inside jsx-ai. */
 export class JsxAiError extends Error {
@@ -173,5 +174,39 @@ export function isJsxAiError(
 ): error is JsxAiError {
   return (
     error instanceof JsxAiError && (code === undefined || error.code === code)
+  );
+}
+
+/** An app used up an allowance set for it with createFailover. Nothing was sent. */
+export class LimitReachedError extends JsxAiError {
+  constructor(
+    readonly app: string,
+    readonly route: "api" | "subscription",
+    readonly detail: string,
+    /** Epoch milliseconds when a call may work again; undefined when no waiting helps. */
+    readonly retryAt?: number,
+    options?: ErrorOptions,
+  ) {
+    super("LIMIT_REACHED", `${app}: ${detail}`, options);
+    this.name = "LimitReachedError";
+  }
+}
+
+/** True only when Anthropic says that the credit or the spend limit of the account is used up; an ordinary rate limit,
+ * a refused key and an overload are not. The two 400 answers have no code of their own, only their fixed sentence. */
+export function isCreditExhausted(error: unknown): boolean {
+  if (!(error instanceof HttpError)) return false;
+  let detail: { type?: unknown; message?: unknown; details?: { error_code?: unknown } | null } | undefined;
+  try {
+    detail = JSON.parse(error.responseBody)?.error;
+  } catch {
+    return false;
+  }
+  if (detail?.type === "billing_error") return true;
+  if (detail?.details?.error_code === "enforced_spend_limit_reached") return true;
+  return (
+    error.status === 400 &&
+    detail?.type === "invalid_request_error" &&
+    /^(your credit balance is too low|you have reached your specified (workspace )?api usage limits)/i.test(String(detail.message))
   );
 }

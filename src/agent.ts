@@ -1,3 +1,4 @@
+import { LimitReachedError } from "./errors";
 import { callLLM } from "./llm";
 import { errorMessage } from "./internal/errors";
 import {
@@ -33,6 +34,8 @@ export type AgentStopReason =
   | "max_input_tokens"
   | "max_output_tokens"
   | "max_duration"
+  /** The allowance set with createFailover is used up; history is complete up to here. */
+  | "limit_reached"
   | "aborted";
 
 export interface AgentUsage {
@@ -556,6 +559,7 @@ export async function runAgent<State = undefined>(
         if (externalSignal?.aborted) return finish("aborted", step);
         if (deadlineSignal?.aborted || Date.now() - startedAt >= maxDurationMs)
           return finish("max_duration", step);
+        if (error instanceof LimitReachedError) return finish("limit_reached", step);
         throw error;
       }
 

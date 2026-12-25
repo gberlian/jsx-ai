@@ -51,6 +51,8 @@ export {
   ResponseParseError,
   RequestTimeoutError,
   TransportError,
+  LimitReachedError,
+  isCreditExhausted,
   isJsxAiError,
 } from "./errors";
 export type { JsxAiErrorCode } from "./errors";
@@ -185,3 +187,17 @@ export type {
   ContextTurnRecord,
   ContextPromptInput,
 } from "./context-file";
+
+export { createFailover, failoverFromEnv } from "./failover";
+export type {
+  Failover,
+  FailoverEvent,
+  FailoverOptions,
+  FailoverRoute,
+  FailoverUsage,
+  FailoverWindow,
+  FallbackReason,
+  ModelPrice,
+  PaidLimit,
+  SubscriptionLimit,
+} from "./failover";

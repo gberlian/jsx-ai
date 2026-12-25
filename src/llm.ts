@@ -36,6 +36,7 @@ import type {
 } from "./types";
 import type { Provider, ProviderRequest } from "./providers/provider";
 import { CLAUDE_CODE_INTRO, claudeCodeLogin } from "./providers/anthropic";
+import { ROUTE_PROVIDER, type RouteCarrier } from "./internal/route";
 import { extract } from "./render";
 import { normalizePreparedPrompt, normalizePromptIR } from "./ir";
 import {
@@ -153,6 +154,17 @@ function fireHooks(event: PromptEvent): void {
 
 // ── Call preparation ──
 
+function providerFor(
+  model: string,
+  override: ProviderName | undefined,
+  options?: CallOptions | TextCallOptions,
+): Provider {
+  return (
+    (options as RouteCarrier | undefined)?.[ROUTE_PROVIDER] ??
+    resolveProvider(model, override)
+  );
+}
+
 interface ResolvedCall {
   prompt: ExtractedPrompt;
   strategy: RenderStrategy;
@@ -217,9 +229,10 @@ function resolveCall(
 ): ResolvedCall {
   const normalized = withCallOverrides(prompt, options, model);
   const strategy = resolveStrategy(normalized, options?.strategy);
-  const provider = resolveProvider(
+  const provider = providerFor(
     model,
     options?.provider ?? normalized.providerOverride,
+    options,
   );
   const apiKey = resolveApiKey(provider, model, options);
   const prepared = normalizePreparedPrompt(strategy.prepare(normalized));
@@ -350,6 +363,7 @@ function requestInit(request: ProviderRequest): RequestInit {
     method: "POST",
     headers: request.headers,
     body: JSON.stringify(request.body),
+    ...(request.redirect ? { redirect: request.redirect } : {}),
   };
 }
 
@@ -486,7 +500,7 @@ export async function callLLM(
     (total, message) => total + (message.attachments?.length ?? 0),
     0,
   );
-  if (imageAttachmentCount > 0 && resolveProvider(config.model ?? "", options?.provider ?? extracted.providerOverride).name !== "anthropic") {
+  if (imageAttachmentCount > 0 && providerFor(config.model ?? "", options?.provider ?? extracted.providerOverride, options).name !== "anthropic") {
     throw new JsxAiError(
       "INVALID_ARGUMENT",
       `API runtime supports canonical image attachments only for Anthropic models (${imageAttachmentCount} present). Use runtime="codex" for multimodal agent history.`,
@@ -715,7 +729,7 @@ export async function callText(
       "API runtime requires a model. Set JSX_AI_MODEL, TextCallOptions.model, or use the positional model argument.",
     );
   }
-  const provider = resolveProvider(model, options?.provider);
+  const provider = providerFor(model, options?.provider, options);
   const apiKey = resolveApiKey(provider, model, options);
   const request = provider.buildRequest(prepared, model, apiKey);
 
@@ -841,7 +855,7 @@ export async function* streamLLM(
       "API runtime requires a model. Set JSX_AI_MODEL, TextCallOptions.model, or use the positional model argument.",
     );
   }
-  const provider = resolveProvider(model, options?.provider);
+  const provider = providerFor(model, options?.provider, options);
   if (!provider.buildStreamRequest || !provider.parseStreamEvent) {
     throw new JsxAiError(
       "UNSUPPORTED_CAPABILITY",

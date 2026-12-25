@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { providerStreamError } from "../errors";
 import { array, jsonObject, number, record, string } from "../internal/json";
 import { jsonSchemaToJson, normalizePreparedPrompt } from "../ir";
@@ -17,8 +18,6 @@ interface AnthropicMessage {
 
 /** Local image attachments as Anthropic base64 image blocks (in user messages and tool results). */
 function imageBlocks(message: ExtractedMessage): JsonObject[] {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { readFileSync } = require("node:fs") as typeof import("node:fs");
   return (message.attachments ?? []).map((a) => {
     const lower = a.path.toLowerCase();
     const media = a.mimeType ?? (lower.endsWith(".png") ? "image/png" : lower.endsWith(".gif") ? "image/gif" : lower.endsWith(".webp") ? "image/webp" : "image/jpeg");
@@ -29,6 +28,9 @@ function imageBlocks(message: ExtractedMessage): JsonObject[] {
 export class AnthropicProvider implements Provider {
   readonly name = "anthropic";
 
+  /** With a fixed address the API key is always the sign-in; the JSX_AI_ANTHROPIC_* settings do not apply. */
+  constructor(private readonly fixed?: { baseUrl: string }) {}
+
   buildRequest(
     prepared: PreparedPrompt,
     model: string,
@@ -36,9 +38,12 @@ export class AnthropicProvider implements Provider {
   ): ProviderRequest {
     return {
       // JSX_AI_ANTHROPIC_BASE_URL routes calls through a relay, e.g. http://127.0.0.1:5190/anthropic (its own name: Claude Code sessions set ANTHROPIC_BASE_URL).
-      url: `${(process.env.JSX_AI_ANTHROPIC_BASE_URL || "https://api.anthropic.com").replace(/\/+$/, "")}/v1/messages`,
-      headers: authHeaders(apiKey),
+      url: `${(this.fixed?.baseUrl || process.env.JSX_AI_ANTHROPIC_BASE_URL || "https://api.anthropic.com").replace(/\/+$/, "")}/v1/messages`,
+      headers: this.fixed
+        ? { "Content-Type": "application/json", "anthropic-version": "2023-06-01", "x-api-key": apiKey }
+        : authHeaders(apiKey),
       body: this.toBody(prepared, model),
+      ...(this.fixed ? { redirect: "manual" as const } : {}),
     };
   }
 
@@ -274,7 +279,7 @@ export class AnthropicProvider implements Provider {
     // With the Claude Code login, the introduction goes first as its own system block, exactly as Claude Code sends it.
     // Callers never write it themselves: the same prompt then works unchanged with an API key, OpenAI or Codex.
     const intro = CLAUDE_CODE_INTRO;
-    if (claudeCodeLogin()) {
+    if (!this.fixed && claudeCodeLogin()) {
       const rest = (prepared.system ?? "").startsWith(intro) ? (prepared.system ?? "").slice(intro.length).trim() : (prepared.system ?? "");
       body.system = [{ type: "text", text: intro }, ...(rest ? [{ type: "text", text: rest, ...(cache ? { cache_control: { type: "ephemeral" } } : {}) }] : [])];
     }
@@ -313,8 +318,6 @@ export function authHeaders(apiKey: string): Record<string, string> {
   const base = { "Content-Type": "application/json", "anthropic-version": "2023-06-01" };
   if (!claudeCodeLogin()) return { ...base, "x-api-key": apiKey };
   const file = process.env.JSX_AI_CLAUDE_CREDENTIALS || `${process.env.USERPROFILE || process.env.HOME}/.claude/.credentials.json`;
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { readFileSync } = require("node:fs") as typeof import("node:fs");
   const token = JSON.parse(readFileSync(file, "utf8"))?.claudeAiOauth?.accessToken;
   if (typeof token !== "string" || !token) throw new Error("no Claude Code login found in " + file);
   return { ...base, Authorization: `Bearer ${token}`, "anthropic-beta": "claude-code-20250219,oauth-2025-04-20", "x-app": "cli" };

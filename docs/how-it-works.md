@@ -36,6 +36,16 @@ jsx-ai turns a JSX prompt into a model request and returns text, tool calls and 
 
 ![[../src/failover/prices.ts#ANTHROPIC_PRICES]]
 
+### App-scoped Responses relay
+
+![[../README.md#ChatGPT through an app-scoped Responses relay]]
+
+![[../src/providers/responses.ts#ResponsesRelay]]
+
+![[../src/failover.ts#RoutedResponses]]
+
+![[../src/llm.ts#requestData]]
+
 ### The usage file
 
 ![[../src/failover/ledger.ts#Ledger]]

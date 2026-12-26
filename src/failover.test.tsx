@@ -342,3 +342,152 @@ describe("the approved relay's answers", () => {
     expect(relay.seen[0]!.headers.get("x-api-key")).toBe("file-key");
   });
 });
+
+describe("app-scoped Responses relay", () => {
+  const config = { model: "gpt-fixture", maxOutputTokens: 500 };
+  const app = (paid = false, sendMaxOutputTokens = false, requests = 4, name = "chat") => createFailover({
+    app: name, ledger: join(folder, "chat.sqlite"),
+    api: { baseUrl: api.url, apiKey: paid ? "paid" : undefined, limits: [{ windowMs: HOUR, usd: paid ? 1 : 0 }] },
+    subscription: { relayUrl: relay.url, relayKey: `key-${name}`, limits: [{ requests, windowMs: HOUR }],
+      responses: { ...config, sendMaxOutputTokens } },
+    onEvent: e => events.push(e),
+  });
+  const delta = (text: string) => ({ type: "response.output_text.delta", delta: text });
+  const message = (text: string) => ({ type: "message", role: "assistant", content: [{ type: "output_text", text }] });
+  const completed = (...output: unknown[]) => ({ type: "response.completed", response: { status: "completed", output,
+    usage: { ...usage, input_tokens_details: { cached_tokens: 6 }, output_tokens_details: { reasoning_tokens: 2 } } } });
+  const tool = { type: "function_call", call_id: "call_a", name: "lookup", arguments: '{"id":2}' };
+  const failed = { type: "response.failed", response: { error: { type: "billing_error" } } };
+
+  test("a paid refusal moves to the configured Responses model once, with no paid secret or raw chat payload", async () => {
+    api.handler = noCredit;
+    let path = "";
+    relay.handler = (_, r) => { path = new URL(r.url).pathname; return sse(completed(message("ok"))); };
+    const p = app(true, true);
+    expect(await ask(p, { maxTokens: 100 })).toBe("ok");
+    expect(path).toBe("/chatgpt/v1/responses");
+    expect(api.seen[0]!.headers.get("x-api-key")).toBe("paid");
+    const { headers, body } = relay.seen[0]!;
+    expect(headers.get("authorization")).toBe("Bearer key-chat");
+    expect(headers.get("x-api-key")).toBeNull();
+    expect(body).toMatchObject({ model: config.model, stream: true, store: false, max_output_tokens: 100,
+      input: [{ type: "message", role: "user", content: [{ type: "input_text", text: hi[0]!.content }] }] });
+    expect(body.messages).toBeUndefined();
+    expect(p.usage().subscription[0]).toMatchObject({ inputTokens: 10, outputTokens: 5, requests: 1, unsettled: 0 });
+    expect(events.at(-1)).toMatchObject({ model: config.model, usd: 0, estimated: false });
+    expect(JSON.stringify(events)).not.toContain("key-chat");
+    expect(JSON.stringify(events)).not.toContain(hi[0]!.content);
+  });
+
+  test("zero paid cap, streamed function arguments, call ID round trip and agent text without repeats", async () => {
+    relay.handler = () => relay.seen.length === 1 ? sse(
+      { type: "response.output_item.added", output_index: 1, item: { ...tool, arguments: "" } },
+      { type: "response.function_call_arguments.delta", output_index: 1, delta: '{"id":' },
+      { type: "response.function_call_arguments.delta", output_index: 1, delta: '2}' },
+      { type: "response.function_call_arguments.done", output_index: 1 }, completed(),
+    ) : sse(delta("al"), delta("l"), completed(message("all")));
+    const p = app();
+    const called: unknown[] = [], chunks: string[] = [];
+    await runAgent({
+      state: {}, call: p.callLLM, callOptions: { strategy: "native" }, history: hi, maxSteps: 2,
+      onTextDelta: d => { chunks.push(d.delta); },
+      buildPrompt: history => <><system>test</system><tool name="lookup" description="look"><param name="id" type="number" required /></tool>
+        {history.map(m => <message role={m.role} toolCalls={m.toolCalls} toolCallId={m.toolCallId} toolName={m.toolName}>{m.content}</message>)}
+      </>,
+      executeTool: call => { called.push(call.args); return "found"; },
+    });
+    expect(called).toEqual([{ id: 2 }]);
+    expect(chunks).toEqual(["al", "l"]);
+    expect(api.seen).toHaveLength(0);
+    const { body } = relay.seen[1]!;
+    expect(body.instructions).toBe("test");
+    expect(body.max_output_tokens).toBeUndefined();
+    expect(body.tools[0]).toMatchObject({ type: "function", name: "lookup", parameters: { required: ["id"] } });
+    expect(body.input.slice(-2)).toEqual([tool, { type: "function_call_output", call_id: tool.call_id, output: "found" }]);
+    expect(p.usage().subscription[0]).toMatchObject({ requests: 2, inputTokens: 20, outputTokens: 10 });
+  });
+
+  test("server-only settings pin the model, keep cached usage and enforce reservations", async () => {
+    const file = join(folder, "key");
+    writeFileSync(file, "test-key\n");
+    const env = { JSX_AI_APP: "test", JSX_AI_LEDGER: join(folder, "env.sqlite"), JSX_AI_API_LIMITS: "0 usd/24h",
+      JSX_AI_RELAY_URL: relay.url, JSX_AI_RELAY_KEY_FILE: file, JSX_AI_SUBSCRIPTION_LIMITS: "3000 tokens/1h",
+      JSX_AI_RESPONSES_MODEL: config.model, JSX_AI_RESPONSES_MAX_OUTPUT_TOKENS: "500" };
+    expect(() => failoverFromEnv({}, { ...env, JSX_AI_API_LIMITS: "1 usd/24h" })).toThrow("apiKey");
+    expect(() => failoverFromEnv({}, { ...env, JSX_AI_RESPONSES_MODEL: "" })).toThrow("MODEL");
+    const tooBig = failoverFromEnv({}, { ...env, JSX_AI_RESPONSES_MAX_OUTPUT_TOKENS: "3000" });
+    expect(await ask(tooBig, { maxTokens: 1 })).toBe("LIMIT_REACHED");
+    const p = failoverFromEnv({}, env);
+    relay.handler = () => sse(completed(message("ok")));
+    const r = await p.callLLM(<message role="user">test</message>, { model: "untrusted" });
+    expect(r.usage).toEqual({ inputTokens: 10, outputTokens: 5, cacheReadTokens: 6, thinkingTokens: 2 });
+    expect(r.request?.body.model).toBe(config.model);
+    expect(relay.seen[0]!.headers.get("authorization")).toBe("Bearer test-key");
+    expect(await ask(p, { retries: 2 })).toBe("INVALID_ARGUMENT");
+    expect(await ask(p, { apiKey: "other" })).toBe("INVALID_ARGUMENT");
+    expect(relay.seen).toHaveLength(1);
+  });
+
+  test("text streams settle once; separate apps and concurrent calls cannot share reservations", async () => {
+    relay.handler = () => sse(delta("one"), delta("two"), completed(message("onetwo")));
+    const first = app(false, false, 1), other = app(false, false, 1, "other");
+    const chunks: string[] = [];
+    for await (const chunk of first.streamLLM(hi)) chunks.push(chunk);
+    expect(chunks).toEqual(["one", "two"]);
+    expect(first.usage().subscription[0]).toMatchObject({ requests: 1, unsettled: 0, outputTokens: 5 });
+    expect(await ask(first)).toBe("LIMIT_REACHED");
+    expect((await Promise.all([ask(other), ask(other)])).sort()).toEqual(["LIMIT_REACHED", "onetwo"]);
+    expect(relay.seen.map(r => r.headers.get("authorization"))).toEqual(["Bearer key-chat", "Bearer key-other"]);
+  });
+
+  test("never switch after paid output even without message_start, never retry after relay output", async () => {
+    api.handler = () => sse(say("paid"), { type: "error", error: { type: "billing_error" } });
+    relay.handler = () => sse(delta("relay"), failed);
+    for (const paid of [true, false]) {
+      const p = app(paid);
+      const s = p.streamLLM(MODEL, hi);
+      expect((await s.next()).value).toBe(paid ? "paid" : "relay");
+      expect(await s.next().catch(e => e.code)).toBe("HTTP_ERROR");
+      expect(p.usage()[paid ? "api" : "subscription"][0]!.unsettled).toBe(1);
+    }
+    expect([api.seen.length, relay.seen.length]).toEqual([1, 1]);
+  });
+
+  test("truncated, incomplete or duplicate calls cannot execute; unknown usage stays booked", async () => {
+    const p = app();
+    const done = { type: "response.output_item.done", item: tool };
+    for (const tail of [[], [{ type: "response.incomplete" }], [completed(tool, tool)]]) {
+      relay.handler = () => sse(done, ...tail);
+      expect(await p.callLLM(<message role="user">hi</message>).catch(e => e.code)).toBe("INVALID_RESPONSE");
+    }
+    relay.handler = () => sse({ type: "response.output_item.added", item: tool }, completed());
+    expect(await p.callLLM(<message role="user">hi</message>).catch(e => e.code)).toBe("INVALID_RESPONSE");
+    expect(p.usage().subscription[0]).toMatchObject({ requests: 4, unsettled: 4, outputTokens: 2000 });
+  });
+
+  test("an allowance refusal returns reset time and releases the booking; redirects never carry the key", async () => {
+    const p = app();
+    relay.handler = () => new Response("denied", { status: 429, headers: { "x-relay-reason": "app_allowance", "retry-after": "10" } });
+    const e = await p.callText(hi).catch(error => error);
+    expect(e).toMatchObject({ code: "LIMIT_REACHED", relayReason: "app_allowance" });
+    expect(e.retryAt).toBeGreaterThan(Date.now());
+    relay.handler = () => Response.redirect(api.url, 307);
+    expect(await ask(p)).toBe("HTTP_ERROR");
+    expect(api.seen).toHaveLength(0);
+    expect(p.usage().subscription[0]!.requests).toBe(0);
+  });
+
+  test("timeout and cancellation interrupt the response body, including after a text delta", async () => {
+    const p = app();
+    relay.handler = () => new Response(new ReadableStream({ start(c) {
+      c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(delta("go"))}\n\n`));
+    } }), { headers: { "content-type": "text/event-stream" } });
+    expect(await ask(p, { timeoutMs: 100 })).toBe("REQUEST_TIMEOUT");
+    const ctrl = new AbortController();
+    const it = p.streamLLM(hi, { timeoutMs: 1000, signal: ctrl.signal });
+    expect((await it.next()).value).toBe("go");
+    ctrl.abort(new Error("stop"));
+    expect(await it.next().catch(e => e.message)).toBe("stop");
+    expect(p.usage().subscription[0]).toMatchObject({ requests: 2, unsettled: 2 });
+  });
+});

@@ -199,5 +199,6 @@ export type {
   FallbackReason,
   ModelPrice,
   PaidLimit,
+  ResponsesOptions,
   SubscriptionLimit,
 } from "./failover";

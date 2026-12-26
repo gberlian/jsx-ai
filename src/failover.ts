@@ -16,10 +16,11 @@ import { number, record } from "./internal/json";
 import { ROUTE_PROVIDER, type RouteCarrier } from "./internal/route";
 import { callLLM, callText, streamLLM, type CallOptions, type TextCallOptions, type TextMessage } from "./llm";
 import { AnthropicProvider } from "./providers/anthropic";
+import { ResponsesRelay, type ResponsesOptions } from "./providers/responses";
 import type { ProviderRequest } from "./providers/provider";
 import type { JsonObject, PreparedPrompt, ProviderResponse } from "./types";
 
-export type { FailoverRoute, ModelPrice };
+export type { FailoverRoute, ModelPrice, ResponsesOptions };
 
 /** The most this app may spend on the paid API in any period of windowMs. */
 export interface PaidLimit {
@@ -55,7 +56,8 @@ export interface FailoverOptions {
   /** Rest of the paid API after its credit ran out, before one call tries it again. Default: 10 minutes. */
   cooldownMs?: number;
   api: {
-    apiKey: string;
+    /** Optional only for a Responses relay with an explicit zero paid limit. */
+    apiKey?: string;
     baseUrl?: string;
     limits: readonly PaidLimit[];
     /** USD per million tokens, for models jsx-ai has no price for. */
@@ -64,6 +66,8 @@ export interface FailoverOptions {
   /** The approved subscription relay. Without it the app stops when the paid API is used up. */
   subscription?: {
     relayUrl: string;
+    /** Opt in to /chatgpt/v1/responses instead of /v1/messages. */
+    responses?: ResponsesOptions;
     /** The key itself, or relayKeyFile: a file only this app's account can read. */
     relayKey?: string;
     relayKeyFile?: string;
@@ -155,7 +159,7 @@ function limitText(limit: LedgerLimit): string {
 }
 
 interface Books {
-  reserve(route: FailoverRoute, model: string, body: JsonObject): string;
+  reserve(route: FailoverRoute, model: string, body: JsonObject, outputCeiling?: number): string;
   began(route: FailoverRoute): void;
   settle(route: FailoverRoute, id: string, model: string, count: TokenCount): void;
 }
@@ -192,7 +196,8 @@ class RoutedProvider extends AnthropicProvider {
     if (root?.type === "message_start") {
       this.start();
       this.read(record(root.message)?.usage);
-    } else if (root?.type === "message_delta") this.read(root.usage);
+    } else if (root?.type === "message_delta") { this.start(); this.read(root.usage); }
+    else if (root?.type === "content_block_start" || root?.type === "content_block_delta") this.start();
     else if (root?.type === "message_stop" && this.count.output > 0) this.settle();
     return super.parseStreamEvent(data);
   }
@@ -220,6 +225,34 @@ class RoutedProvider extends AnthropicProvider {
     this.books.settle(this.route, id, model, this.count);
   }
 }
+
+class RoutedResponses extends ResponsesRelay {
+  readonly route = "subscription";
+  open?: { id: string; model: string };
+
+  constructor(url: string, config: ResponsesOptions, private readonly books: Books) { super(url, config); }
+
+  override buildRequest(prepared: PreparedPrompt, model: string, key: string): ProviderRequest {
+    const request = super.buildRequest(prepared, model, key);
+    const output = number(request.body.max_output_tokens) ?? this.config.maxOutputTokens;
+    this.open = { id: this.books.reserve(this.route, model, request.body, output), model };
+    return request;
+  }
+
+  override parseResponse(data: unknown): ProviderResponse {
+    const usage = record(record(data)?.usage);
+    const input = number(usage?.input_tokens), output = number(usage?.output_tokens);
+    if (this.open && input !== undefined && output !== undefined && Number.isSafeInteger(input) && input >= 0 &&
+        Number.isSafeInteger(output) && output >= 0) {
+      // Responses counts cache hits in input and reasoning in output already.
+      this.books.settle(this.route, this.open.id, this.open.model, { input, output, cacheRead: 0, cacheWrite: 0 });
+      this.open = undefined;
+    }
+    return super.parseResponse(data);
+  }
+}
+
+type Attempt = RoutedProvider | RoutedResponses;
 
 const NOT_CONNECTED = new Set(["ECONNREFUSED", "ConnectionRefused", "FailedToOpenSocket", "ENOTFOUND", "EAI_AGAIN"]);
 
@@ -259,12 +292,17 @@ export function createFailover(options: FailoverOptions): Failover {
   if (!isAbsolute(options.ledger ?? "")) throw invalid(`ledger must be an absolute file path`);
   const cooldownMs = options.cooldownMs ?? 600_000;
   if (!Number.isSafeInteger(cooldownMs) || cooldownMs <= 0) throw invalid(`cooldownMs must be positive`);
-  if (!options.api?.apiKey) throw invalid(`api.apiKey is missing`);
+  if (!options.api) throw invalid(`api settings are missing`);
+  const responses = options.subscription?.responses && { ...options.subscription.responses };
+  if (responses && (!/^[a-zA-Z0-9_.:-]+$/.test(responses.model ?? "") || !Number.isSafeInteger(responses.maxOutputTokens) || responses.maxOutputTokens <= 0))
+    throw invalid(`subscription.responses needs a model and a positive maxOutputTokens`);
   const api = {
-    key: options.api.apiKey,
+    key: options.api.apiKey?.trim(),
     url: address("api.baseUrl", options.api.baseUrl ?? "https://api.anthropic.com"),
     limits: ledgerLimits("api.limits", options.api.limits, ["usd"]),
   };
+  const relayOnly = !!responses && api.limits.some(limit => limit.nano === 0);
+  if (!relayOnly && !api.key) throw invalid(`api.apiKey is missing`);
   const relay = options.subscription && {
     key: (options.subscription.relayKey ?? (options.subscription.relayKeyFile ? readKey(options.subscription.relayKeyFile) : "")).trim(),
     url: address("subscription.relayUrl", options.subscription.relayUrl),
@@ -300,8 +338,9 @@ export function createFailover(options: FailoverOptions): Failover {
   };
   const booked = new Map<string, { inputTokens: number; outputTokens: number; usd: number }>();
   const books: Books = {
-    reserve(route, model, body) {
-      const { prompt, output } = worstCase(body);
+    reserve(route, model, body, outputCeiling) {
+      const { prompt, output: requested } = worstCase(body);
+      const output = outputCeiling ?? requested;
       const none = { input: 0, output, cacheRead: 0, cacheWrite: 0 };
       const nano = route === "subscription" ? 0 : Math.max(
         costNano(price(model), { ...none, input: prompt }),
@@ -331,7 +370,7 @@ export function createFailover(options: FailoverOptions): Failover {
   };
 
   /** A request that ended without a settled answer: give the reservation back, or keep it when it may have been billed. */
-  const close = (provider: RoutedProvider, error?: unknown) => {
+  const close = (provider: Attempt, error?: unknown) => {
     const { open, route } = provider;
     if (!open) return;
     provider.open = undefined;
@@ -343,13 +382,14 @@ export function createFailover(options: FailoverOptions): Failover {
 
   type Run<T> = (options: CallOptions & RouteCarrier) => AsyncIterable<T>;
 
-  async function* onRoute<T>(provider: RoutedProvider, call: CallOptions | undefined, run: Run<T>): AsyncGenerator<T> {
+  async function* onRoute<T>(provider: Attempt, call: CallOptions | undefined, run: Run<T>): AsyncGenerator<T> {
     if (call?.signal?.aborted) throw abortReason(call.signal);
     let failure: unknown;
     try {
       yield* run({
         ...call,
         runtime: "api",
+        ...(provider instanceof RoutedResponses ? { model: provider.config.model, provider: "openai" } : {}),
         apiKey: provider.route === "api" ? api.key : relay!.key,
         retries: 0,
         [ROUTE_PROVIDER]: provider,
@@ -367,19 +407,20 @@ export function createFailover(options: FailoverOptions): Failover {
 
   async function* attempts<T>(call: CallOptions | undefined, run: Run<T>): AsyncGenerator<T> {
     checkOptions(call);
-    let reason: FallbackReason = "credit_exhausted";
-    let retryAt = ledger.claimPaid(cooldownMs);
+    let reason: FallbackReason = relayOnly ? "api_limit" : "credit_exhausted";
+    let retryAt = relayOnly ? undefined : ledger.claimPaid(cooldownMs);
     let cause: unknown;
-    if (retryAt === undefined) {
+    if (!relayOnly && retryAt === undefined) {
       const provider = new RoutedProvider("api", api.url, books);
       try {
         yield* onRoute(provider, call, run);
         return;
       } catch (error) {
+        if (provider.began || call?.signal?.aborted) throw error;
         if (error instanceof LimitReachedError) {
           reason = "api_limit";
           retryAt = error.retryAt;
-        } else if (!provider.began && (isCreditExhausted(error) || (error instanceof HttpError && error.status === 401))) {
+        } else if (isCreditExhausted(error) || (error instanceof HttpError && error.status === 401)) {
           const until = (retryAt = Date.now() + cooldownMs);
           quietly(() => ledger.rest(until));
         } else throw error;
@@ -395,7 +436,8 @@ export function createFailover(options: FailoverOptions): Failover {
     if (!relay) throw stop("api", paid, retryAt, cause);
     emit({ type: "fallback", reason, ...(retryAt === undefined ? {} : { retryAt }) });
     try {
-      yield* onRoute(new RoutedProvider("subscription", relay.url, books), call, run);
+      const provider = responses ? new RoutedResponses(relay.url, responses, books) : new RoutedProvider("subscription", relay.url, books);
+      yield* onRoute(provider, call, run);
     } catch (error) {
       if (!(error instanceof LimitReachedError)) throw error;
       const times = [retryAt, error.retryAt].filter((at): at is number => at !== undefined);
@@ -482,17 +524,24 @@ export function failoverFromEnv(
     if (!value) throw invalid(`${name} is not set`);
     return value;
   };
-  const usesRelay = ["JSX_AI_RELAY_URL", "JSX_AI_RELAY_KEY", "JSX_AI_RELAY_KEY_FILE", "JSX_AI_SUBSCRIPTION_LIMITS"].some((name) => env[name]?.trim());
+  const responses = ["JSX_AI_RESPONSES_MODEL", "JSX_AI_RESPONSES_MAX_OUTPUT_TOKENS", "JSX_AI_RESPONSES_SEND_MAX_OUTPUT_TOKENS"]
+    .some(name => env[name]?.trim());
+  const usesRelay = responses || ["JSX_AI_RELAY_URL", "JSX_AI_RELAY_KEY", "JSX_AI_RELAY_KEY_FILE", "JSX_AI_SUBSCRIPTION_LIMITS"].some((name) => env[name]?.trim());
   return createFailover({
     app: need("JSX_AI_APP"),
     ledger: need("JSX_AI_LEDGER"),
     ...(env.JSX_AI_COOLDOWN_MS?.trim() ? { cooldownMs: Number(env.JSX_AI_COOLDOWN_MS) } : {}),
     api: {
-      apiKey: need("ANTHROPIC_API_KEY"),
+      apiKey: responses ? env.ANTHROPIC_API_KEY : need("ANTHROPIC_API_KEY"),
       limits: limitsFromEnv("JSX_AI_API_LIMITS", need("JSX_AI_API_LIMITS")) as PaidLimit[],
     },
     ...(usesRelay ? { subscription: {
       relayUrl: need("JSX_AI_RELAY_URL"),
+      ...(responses ? { responses: {
+        model: need("JSX_AI_RESPONSES_MODEL"),
+        maxOutputTokens: Number(need("JSX_AI_RESPONSES_MAX_OUTPUT_TOKENS")),
+        sendMaxOutputTokens: env.JSX_AI_RESPONSES_SEND_MAX_OUTPUT_TOKENS?.trim() === "true",
+      } } : {}),
       ...(env.JSX_AI_RELAY_KEY_FILE?.trim() ? { relayKeyFile: env.JSX_AI_RELAY_KEY_FILE.trim() } : { relayKey: need("JSX_AI_RELAY_KEY") }),
       limits: limitsFromEnv("JSX_AI_SUBSCRIPTION_LIMITS", need("JSX_AI_SUBSCRIPTION_LIMITS")),
     } } : {}),

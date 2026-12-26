@@ -1,2 +1,2 @@
 /** jsx-ai package version used for runtime client diagnostics. */
-export const JSX_AI_VERSION = "0.24.2";
+export const JSX_AI_VERSION = "0.25.0";

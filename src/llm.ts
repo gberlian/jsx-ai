@@ -36,6 +36,7 @@ import type {
 } from "./types";
 import type { Provider, ProviderRequest } from "./providers/provider";
 import { CLAUDE_CODE_INTRO, claudeCodeLogin } from "./providers/anthropic";
+import { ResponsesRelay } from "./providers/responses";
 import { ROUTE_PROVIDER, type RouteCarrier } from "./internal/route";
 import { extract } from "./render";
 import { normalizePreparedPrompt, normalizePromptIR } from "./ir";
@@ -367,6 +368,17 @@ function requestInit(request: ProviderRequest): RequestInit {
   };
 }
 
+async function requestData(provider: Provider, request: ProviderRequest, model: string, options?: CallOptions): Promise<unknown> {
+  if (!(provider instanceof ResponsesRelay)) {
+    return requestJson(request.url, requestInit(request), options, `${provider.name} ${model}`);
+  }
+  const agent = (options as AgentRuntimeCarrier | undefined)?.[AGENT_RUNTIME_CONTEXT];
+  for await (const delta of provider.read(request.url, requestInit(request), options)) {
+    await agent?.onTextDelta?.(delta);
+  }
+  return provider.completed;
+}
+
 function textPrepared(
   messages: readonly TextMessage[],
   temperature: number,
@@ -517,12 +529,7 @@ export async function callLLM(
   const { prompt, strategy, provider, model, prepared, request } = resolved;
 
   try {
-    const data = await requestJson(
-      request.url,
-      requestInit(request),
-      options,
-      `${provider.name} ${model}`,
-    );
+    const data = await requestData(provider, request, model, options);
     const providerResponse = provider.parseResponse(data);
     const { text, toolCalls } = strategy.parseResponse(
       providerResponse,
@@ -734,12 +741,7 @@ export async function callText(
   const request = provider.buildRequest(prepared, model, apiKey);
 
   try {
-    const data = await requestJson(
-      request.url,
-      requestInit(request),
-      options,
-      `${provider.name} ${model}`,
-    );
+    const data = await requestData(provider, request, model, options);
     const parsed = provider.parseResponse(data);
     fireHooks({
       ...eventBase(
@@ -866,19 +868,17 @@ export async function* streamLLM(
   const request = provider.buildStreamRequest(prepared, model, apiKey);
 
   try {
-    const response = await requestStream(
-      request.url,
-      requestInit(request),
-      options,
-      `${provider.name} ${model} stream`,
-    );
-    for await (const chunk of parseSSEStream(
-      response,
-      provider.parseStreamEvent.bind(provider),
-    )) {
+    const chunks = provider instanceof ResponsesRelay
+      ? provider.read(request.url, requestInit(request), options)
+      : parseSSEStream(
+          await requestStream(request.url, requestInit(request), options, `${provider.name} ${model} stream`),
+          provider.parseStreamEvent.bind(provider),
+        );
+    for await (const chunk of chunks) {
       text += chunk;
       yield chunk;
     }
+    const usage = provider instanceof ResponsesRelay ? provider.parseResponse(provider.completed).usage : undefined;
     fireHooks({
       ...eventBase(
         startedAt,
@@ -889,6 +889,7 @@ export async function* streamLLM(
         system,
       ),
       runtime: "api",
+      ...(usage ? { usage } : {}),
       response: { text },
     });
   } catch (error) {

@@ -678,7 +678,7 @@ Useful environment variables:
 
 ## Limits and subscription fallback
 
-`createFailover()` gives one app hard limits. Its calls use the paid Anthropic API first and move to an approved subscription relay only when Anthropic says the credit or spend limit is used up, or when the app reaches its own paid limit. It is opt-in: `callLLM`, `callText` and `streamLLM` imported directly work as before.
+`createFailover()` gives one app hard limits. Its calls use the paid Anthropic API first and move to an approved subscription relay only when Anthropic says the credit or spend limit is used up, when the paid key is refused (401), or when the app reaches its own paid limit. It is opt-in: `callLLM`, `callText` and `streamLLM` imported directly work as before.
 
 ```tsx
 import { failoverFromEnv, LimitReachedError } from "jsx-ai"
@@ -710,17 +710,42 @@ ai.usage()                                       // requests, tokens and USD in 
 
 | Situation | Result |
 |---|---|
-| Credit or Anthropic spend limit used up | same request once on the relay |
+| Credit or Anthropic spend limit used up, or paid key refused (401) | same prompt once on the relay |
 | App's paid limit reached | relay, nothing sent to the paid API |
 | Subscription limit reached | `LimitReachedError`, nothing sent |
-| Rate limit, overload, timeout, refused key, invalid request | the error, no switch and no retry |
+| Rate limit, overload, timeout, refused relay key, invalid request | the error, no switch and no retry |
 | Failure after a stream or answer began | the error, no switch |
 
 - Each request is booked at its worst case (prompt bytes plus `maxTokens`) before it is sent and corrected from the reported usage. A small `maxTokens` lets more calls run at once under a limit.
 - A request whose real usage never becomes known, such as a timeout, stays booked at its worst case.
 - Limits are shared by every process that uses the same `JSX_AI_APP` and `JSX_AI_LEDGER`. Two machines have two ledgers and so two allowances.
 - `usage()` and `onEvent` contain no prompts, answers or keys.
-- Anthropic models on the API runtime only. Needs Bun, or Node 22.13, 23.4 or newer.
+- Paid API: Anthropic. Subscription: Anthropic Messages by default, or the scoped Responses route below. Needs Bun, or Node 22.13, 23.4 or newer.
+
+### ChatGPT through an app-scoped Responses relay
+
+Only use this with a relay that authorizes this app and enforces its own allowance. Keep the same app name, ledger and subscription limits. Set `JSX_AI_RELAY_URL` to the relay **root**, `JSX_AI_RELAY_KEY_FILE` to this app's private key file and add:
+
+| Server setting | Value |
+|---|---|
+| `JSX_AI_RESPONSES_MODEL` | exact model allowed for this app |
+| `JSX_AI_RESPONSES_MAX_OUTPUT_TOKENS` | hard output ceiling enforced by the relay or model, including reasoning |
+| `JSX_AI_RESPONSES_SEND_MAX_OUTPUT_TOKENS` | set to `true` only if the relay accepts and enforces `max_output_tokens` |
+
+```ts
+import { failoverFromEnv } from "jsx-ai"
+
+// With JSX_AI_API_LIMITS="0 usd/24h" no paid key is needed or used.
+const ai = failoverFromEnv()
+const messages = [{ role: "user" as const, content: "Say OK." }]
+for await (const chunk of ai.streamLLM(messages, { timeoutMs: 30_000 })) {
+  process.stdout.write(chunk) // OK
+}
+```
+
+In code, set `subscription.responses: { model, maxOutputTokens, sendMaxOutputTokens }`. For paid-first use, keep the paid Claude model on the call. The relay model always comes from server settings. The adapter posts once to `/chatgpt/v1/responses` with the app's bearer key, `store: false` and `stream: true`. It never uses local logins or OpenAI environment keys. Plain OpenAI calls still use Chat Completions.
+
+`callLLM`, `callText` and `runAgent({ ...agent, call: ai.callLLM })` use the same stream. Only a completed response releases function calls to the agent. Text and client functions are supported, not images, hosted tools or temperature controls. Pass `signal` to cancel; `timeoutMs` covers the stream. Unknown usage stays reserved. By default the entire configured output ceiling is reserved and `maxTokens` is **not** sent; never guess a lower ceiling. With `sendMaxOutputTokens: true`, the smaller of the request and server limits is sent and reserved.
 
 ---
 

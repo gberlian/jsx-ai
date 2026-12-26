@@ -12,7 +12,13 @@ The board uses this path for every Codex workspace: `callOptions` returns `{ run
 
 On 8 Dec one request went straight to `https://chatgpt.com/backend-api/codex/responses` with the access token and account id from `~/.codex/auth.json` (headers `Authorization: Bearer …`, `chatgpt-account-id`, `OpenAI-Beta: responses=experimental`, `originator: codex_cli_rs`), model `gpt-5.6-sol`, our own one-line `instructions`, one custom function tool, `store: false`, `stream: true`. It answered 200 with a normal Responses event stream (`response.output_text.delta` … `response.completed`), the text "OK" and full usage (126 input tokens, of which 103 were the tool). So neither Codex's own base prompt nor the app server is required.
 
-## What is missing
+## Server relay
+
+An app with its own scoped relay key can use Responses now. This does not read or refresh a local Codex login.
+
+![[../README.md#ChatGPT through an app-scoped Responses relay]]
+
+## What is missing for direct local login
 
 - A `chatgpt` transport in jsx-ai: the Responses request body (instructions, input items, function tools, `function_call` / `function_call_output` items for the tool loop), SSE parsing into `LLMResponse` (text, tool calls, usage with cached tokens).
 - Token refresh: the access token expires; refresh with the `refresh_token` the way the Codex CLI does, and write it back to `auth.json` without fighting a running Codex CLI (its lock file).

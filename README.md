@@ -724,7 +724,7 @@ ai.usage()                                       // requests, tokens and USD in 
 
 ### ChatGPT through an app-scoped Responses relay
 
-Only use this with a relay that authorizes this app and enforces its own allowance. Keep the same app name, ledger and subscription limits. Set `JSX_AI_RELAY_URL` to the relay **root**, `JSX_AI_RELAY_KEY_FILE` to this app's private key file and add:
+Only use this with a relay that authorizes this app and enforces its own allowance. Keep the same app name, ledger and subscription limits. Set `JSX_AI_RELAY_URL` to the part of the relay address before `/chatgpt/v1/responses`, including any path (`https://relay.example/app` posts to `https://relay.example/app/chatgpt/v1/responses`), `JSX_AI_RELAY_KEY_FILE` to this app's private key file and add:
 
 | Server setting | Value |
 |---|---|
@@ -743,7 +743,7 @@ for await (const chunk of ai.streamLLM(messages, { timeoutMs: 30_000 })) {
 }
 ```
 
-In code, set `subscription.responses: { model, maxOutputTokens, sendMaxOutputTokens }`. For paid-first use, keep the paid Claude model on the call. The relay model always comes from server settings. The adapter posts once to `/chatgpt/v1/responses` with the app's bearer key, `store: false` and `stream: true`. It never uses local logins or OpenAI environment keys. Plain OpenAI calls still use Chat Completions.
+In code, set `subscription.responses: { model, maxOutputTokens, sendMaxOutputTokens }`. For paid-first use, keep the paid Claude model on the call. The relay model always comes from server settings. The adapter posts once to `<relay address>/chatgpt/v1/responses` with the app's bearer key, `store: false` and `stream: true`. It never uses local logins or OpenAI environment keys. Plain OpenAI calls still use Chat Completions.
 
 `callLLM`, `callText` and `runAgent({ ...agent, call: ai.callLLM })` use the same stream. Only a completed response releases function calls to the agent. Text and client functions are supported, not images, hosted tools or temperature controls. Pass `signal` to cancel; `timeoutMs` covers the stream. Unknown usage stays reserved. By default the entire configured output ceiling is reserved and `maxTokens` is **not** sent; never guess a lower ceiling. With `sendMaxOutputTokens: true`, the smaller of the request and server limits is sent and reserved.
 

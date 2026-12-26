@@ -26,6 +26,14 @@ jsx-ai turns a JSX prompt into a model request and returns text, tool calls and 
 
 ![[../src/errors.ts#isCreditExhausted]]
 
+### Paid API, then Claude, then ChatGPT
+
+![[../README.md#Paid API, then Claude, then ChatGPT]]
+
+![[../src/failover.ts#subscriptionIsOut]]
+
+![[../src/failover.ts#allowsChatGPT]]
+
 ### Booking and settling a request
 
 ![[../src/failover.ts#RoutedProvider]]

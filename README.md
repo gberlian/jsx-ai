@@ -678,7 +678,7 @@ Useful environment variables:
 
 ## Limits and subscription fallback
 
-`createFailover()` gives one app hard limits. Its calls use the paid Anthropic API first and move to an approved subscription relay only when Anthropic says the credit or spend limit is used up, when the paid key is refused (401), or when the app reaches its own paid limit. It is opt-in: `callLLM`, `callText` and `streamLLM` imported directly work as before.
+`createFailover()` gives one app hard limits. Its calls use the paid Anthropic API first and move to an approved subscription relay only when Anthropic says the credit or spend limit is used up, when the paid key is refused (401), or when the app reaches its own paid limit. ChatGPT can follow as a [third step](#paid-api-then-claude-then-chatgpt). It is opt-in: `callLLM`, `callText` and `streamLLM` imported directly work as before.
 
 ```tsx
 import { failoverFromEnv, LimitReachedError } from "jsx-ai"
@@ -713,16 +713,55 @@ ai.usage()                                       // requests, tokens and USD in 
 | Credit or Anthropic spend limit used up, or paid key refused (401) | same prompt once on the relay |
 | App's paid limit reached | relay, nothing sent to the paid API |
 | Subscription limit reached | `LimitReachedError`, nothing sent |
-| Rate limit, overload, timeout, refused relay key, invalid request | the error, no switch and no retry |
+| Rate limit, overload, timeout, refused relay key, invalid request | the error, no switch and no retry (a used-up Claude subscription can move on to [ChatGPT](#paid-api-then-claude-then-chatgpt)) |
 | Failure after a stream or answer began | the error, no switch |
 
 - Each request is booked at its worst case (prompt bytes plus `maxTokens`) before it is sent and corrected from the reported usage. A small `maxTokens` lets more calls run at once under a limit.
 - A request whose real usage never becomes known, such as a timeout, stays booked at its worst case.
 - Limits are shared by every process that uses the same `JSX_AI_APP` and `JSX_AI_LEDGER`. Two machines have two ledgers and so two allowances.
 - `usage()` and `onEvent` contain no prompts, answers or keys.
-- Paid API: Anthropic. Subscription: Anthropic Messages by default, or the scoped Responses route below. Needs Bun, or Node 22.13, 23.4 or newer.
+- Paid API: Anthropic. Subscription: Anthropic Messages, ChatGPT after it, or ChatGPT alone. Needs Bun, or Node 22.13, 23.4 or newer.
+
+### Paid API, then Claude, then ChatGPT
+
+Add two settings to the ones above, and allow ChatGPT on the calls whose text may go to OpenAI:
+
+```dotenv
+JSX_AI_CHATGPT_MODEL=<model allowed for this app>
+JSX_AI_CHATGPT_MAX_OUTPUT_TOKENS=4000
+```
+
+```ts
+const ai = failoverFromEnv()
+const text = await ai.callText("claude-haiku-5-5", messages, { allowChatGPT: () => person.agreedToOpenAI })
+```
+
+`allowChatGPT` is `true`, `false` or a function asked right before the text would be sent. Without it the step is skipped. It works the same on `callLLM` and `streamLLM`, and in `callOptions` of `runAgent`.
+
+| Optional setting | Meaning |
+|---|---|
+| `JSX_AI_CHATGPT_RELAY_URL` | the address before `/chatgpt/v1/responses`, when it differs from `JSX_AI_RELAY_URL` (for example `https://relay.example/app`) |
+| `JSX_AI_CHATGPT_SEND_MAX_OUTPUT_TOKENS` | `true` if the relay accepts `max_output_tokens` |
+
+| The Claude relay answers | Result |
+|---|---|
+| `subscription_quota`, `subscription_reserve`, `subscription_unavailable`, or 503 without a reason | ChatGPT if the call allows it, else `LimitReachedError` |
+| `app_allowance`, or the app's own subscription limit is reached | `LimitReachedError`; ChatGPT is not asked |
+| Anything else, such as a timeout, an overload or `app_busy` | the error, no switch |
+| Any failure after the first word | the error, no switch |
+
+- Every call starts at the preferred route again, so an agent can go from Claude to ChatGPT between two steps and back.
+- A subscription that is out is not asked until its `Retry-After`, or for a minute when it names no time. Processes that share the ledger share this rest; `usage().subscriptionResting` shows it.
+- When every route is out, `retryAt` is the earliest time a provider or a limit named, and undefined when none did.
+- Both subscriptions use the same relay key and count against `JSX_AI_SUBSCRIPTION_LIMITS`.
+- A prompt with an image is never sent to ChatGPT.
+- `timeoutMs` applies to each route. Pass `signal` to limit the whole call.
+
+In code, set `subscription.chatgpt: { model, maxOutputTokens, relayUrl, sendMaxOutputTokens }`.
 
 ### ChatGPT through an app-scoped Responses relay
+
+This uses ChatGPT instead of the Claude subscription. For ChatGPT after Claude, use the section above. Here ChatGPT is used unless the call sets `allowChatGPT` to `false` or to a function that returns `false`.
 
 Only use this with a relay that authorizes this app and enforces its own allowance. Keep the same app name, ledger and subscription limits. Set `JSX_AI_RELAY_URL` to the part of the relay address before `/chatgpt/v1/responses`, including any path (`https://relay.example/app` posts to `https://relay.example/app/chatgpt/v1/responses`), `JSX_AI_RELAY_KEY_FILE` to this app's private key file and add:
 

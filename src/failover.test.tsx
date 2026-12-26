@@ -491,3 +491,229 @@ describe("app-scoped Responses relay", () => {
     expect(p.usage().subscription[0]).toMatchObject({ requests: 2, unsettled: 2 });
   });
 });
+
+describe("paid API, then Claude, then ChatGPT", () => {
+  const said = (text: string) => ({ type: "response.completed", response: { status: "completed", usage,
+    output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text }] }] } });
+  const declined = (reason?: string, seconds?: number, status = 429) =>
+    new Response(JSON.stringify({ type: "error", error: { type: status === 429 ? "rate_limit_error" : "api_error", message: "declined" } }),
+      { status, headers: { ...(reason ? { "x-relay-reason": reason } : {}), ...(seconds ? { "retry-after": String(seconds) } : {}) } });
+  let claude: Handler;
+  let chatgpt: Handler;
+  let asked = { claude: 0, chatgpt: 0 };
+  beforeEach(() => {
+    asked = { claude: 0, chatgpt: 0 };
+    api.handler = noCredit;
+    claude = () => answer("Claude");
+    chatgpt = () => sse(said("ChatGPT"));
+    relay.handler = (body, request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/v1/messages") {
+        asked.claude++;
+        return claude(body, request);
+      }
+      if (path !== "/app/chatgpt/v1/responses") return refuse(404, "not_found_error", path);
+      asked.chatgpt++;
+      return chatgpt(body, request);
+    };
+  });
+  const chain = (extra: { app?: string; tokens?: number; requests?: number; cooldownMs?: number; output?: number } = {}) => createFailover({
+    app: extra.app ?? "chain", ledger: join(folder, "chain.sqlite"), cooldownMs: extra.cooldownMs ?? 60_000,
+    api: { apiKey: "paid-key", baseUrl: api.url, limits: [{ windowMs: HOUR, usd: 1 }] },
+    subscription: { relayUrl: relay.url, relayKey: "relay-key",
+      limits: [{ windowMs: HOUR, requests: extra.requests ?? 50, ...(extra.tokens ? { tokens: extra.tokens } : {}) }],
+      chatgpt: { relayUrl: `${relay.url}/app`, model: "gpt-fixture", maxOutputTokens: extra.output ?? 500 } },
+    onEvent: (event) => events.push(event),
+  });
+  const yes = { allowChatGPT: true };
+  const failure = (app: ReturnType<typeof chain>, options = {}): Promise<any> => app.callText(MODEL, hi, options).then(() => undefined, (error) => error);
+  const secondsLeft = (error: any) => Math.round((error.retryAt - Date.now()) / 1000);
+
+  test("each route is asked once, in order, and both subscriptions count against one limit", async () => {
+    claude = () => declined("subscription_quota", 30);
+    const app = chain();
+    expect(await ask(app, yes)).toBe("ChatGPT");
+    expect([api.seen.length, asked.claude, asked.chatgpt]).toEqual([1, 1, 1]);
+    const sent = relay.seen.at(-1)!;
+    expect(sent.body.model).toBe("gpt-fixture");
+    expect(sent.headers.get("authorization")).toBe("Bearer relay-key");
+    expect(app.usage().subscription[0]).toMatchObject({ requests: 1, unsettled: 0, inputTokens: 10, outputTokens: 5 });
+    expect(app.usage().subscriptionResting).toMatchObject([{ step: "claude", model: MODEL }]);
+    expect(events.filter((event) => event.type === "fallback")).toMatchObject([{ reason: "credit_exhausted" }, { reason: "subscription_out", to: "chatgpt" }]);
+    expect(JSON.stringify(events)).not.toContain(hi[0]!.content);
+  });
+
+  test("only a subscription that is out moves the call on", async () => {
+    const out: [string, () => Response][] = [
+      ["quota", () => declined("subscription_quota", 30)],
+      ["reserve", () => declined("subscription_reserve", 30)],
+      ["unavailable", () => declined("subscription_unavailable", undefined, 503)],
+      ["no-sign-in", () => declined(undefined, undefined, 503)],
+      ["late", () => new Response(`  ${JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "out of quota" } })}`)],
+    ];
+    for (const [app, refusal] of out) {
+      claude = refusal;
+      expect([app, await ask(chain({ app }), yes)]).toEqual([app, "ChatGPT"]);
+    }
+    expect(asked).toEqual({ claude: 5, chatgpt: 5 });
+    const other: [string, () => Response, string][] = [
+      ["allowance", () => declined("app_allowance", 30), "LIMIT_REACHED"],
+      ["busy", () => declined("app_busy", 2), "HTTP_ERROR"],
+      ["policy", () => declined("app_policy", undefined, 400), "HTTP_ERROR"],
+      ["key", () => declined(undefined, undefined, 401), "HTTP_ERROR"],
+      ["rate", () => declined(), "HTTP_ERROR"],
+      ["broken", () => declined(undefined, undefined, 502), "HTTP_ERROR"],
+      ["overloaded", () => declined(undefined, undefined, 529), "HTTP_ERROR"],
+    ];
+    for (const [app, refusal, code] of other) {
+      claude = refusal;
+      expect([app, await ask(chain({ app }), yes)]).toEqual([app, code]);
+    }
+    claude = async () => { await Bun.sleep(300); return answer(); };
+    expect(await ask(chain({ app: "slow" }), { ...yes, timeoutMs: 60 })).toBe("REQUEST_TIMEOUT");
+    expect(asked.chatgpt).toBe(5);
+  });
+
+  test("without permission nothing goes to ChatGPT, and permission is asked only when it is needed", async () => {
+    let questions = 0;
+    const answerWith = (value: boolean) => ({ allowChatGPT: () => { questions++; return value; } });
+    const app = chain();
+    expect(await ask(app, answerWith(true))).toBe("Claude");
+    expect(questions).toBe(0);
+    claude = () => declined("subscription_quota", 30);
+    for (const options of [{}, { allowChatGPT: false }, answerWith(false)]) {
+      const error = await failure(app, options);
+      expect(error).toBeInstanceOf(LimitReachedError);
+      expect(secondsLeft(error)).toBe(30);
+    }
+    expect([questions, asked.chatgpt]).toEqual([1, 0]);
+    expect(await ask(app, answerWith(true))).toBe("ChatGPT");
+    expect([questions, asked.claude]).toEqual([2, 2]);
+  });
+
+  test("a resting subscription is not asked, also by another process, until its time has passed", async () => {
+    claude = () => declined("subscription_quota", 1);
+    const first = chain(), second = chain();
+    expect(await ask(first, yes)).toBe("ChatGPT");
+    claude = () => answer("Claude");
+    expect(await ask(second, yes)).toBe("ChatGPT");
+    expect(asked).toEqual({ claude: 1, chatgpt: 2 });
+    await Bun.sleep(1050);
+    expect(await ask(second, yes)).toBe("Claude");
+    expect(asked).toEqual({ claude: 2, chatgpt: 2 });
+    expect(events.filter((event) => event.type === "recovered")).toMatchObject([{ step: "claude" }]);
+    expect(first.usage().subscriptionResting).toEqual([]);
+  });
+
+  test("a stream moves on before its first word and never after it", async () => {
+    const late = { type: "error", error: { type: "rate_limit_error", message: "out of quota" } };
+    const read = async (app: ReturnType<typeof chain>) => {
+      let text = "";
+      try {
+        for await (const chunk of app.streamLLM(MODEL, hi, yes)) text += chunk;
+      } catch (error: any) { text += `|${error.code}`; }
+      return text;
+    };
+    claude = () => sse({ type: "ping" }, late);
+    expect(await read(chain({ app: "before" }))).toBe("ChatGPT");
+    claude = () => sse(begin, say("half"), late);
+    expect(await read(chain({ app: "after" }))).toBe("half|HTTP_ERROR");
+    expect(asked).toEqual({ claude: 2, chatgpt: 1 });
+  });
+
+  test("an agent goes on with ChatGPT after a Claude tool call, repeats nothing, and returns to Claude", async () => {
+    claude = () => asked.claude === 1
+      ? Response.json({ type: "message", content: [{ type: "tool_use", id: "toolu_1", name: "lookup", input: { id: 2 } }], stop_reason: "tool_use", usage })
+      : declined("subscription_quota", 1);
+    const app = chain();
+    let runs = 0;
+    const result = await runAgent({
+      state: {}, call: app.callLLM, callOptions: { strategy: "native", model: MODEL, ...yes }, history: hi, maxSteps: 3,
+      buildPrompt: (history) => <><system>test</system><tool name="lookup" description="look"><param name="id" type="number" required /></tool>
+        {history.map((m) => <message role={m.role} toolCalls={m.toolCalls} toolCallId={m.toolCallId} toolName={m.toolName}>{m.content}</message>)}</>,
+      executeTool: () => { runs++; return "found"; },
+    });
+    expect([runs, asked.claude, asked.chatgpt]).toEqual([1, 2, 1]);
+    expect(relay.seen.at(-1)!.body.input.slice(-2)).toEqual([
+      { type: "function_call", call_id: "toolu_1", name: "lookup", arguments: JSON.stringify({ id: 2 }) },
+      { type: "function_call_output", call_id: "toolu_1", output: "found" },
+    ]);
+    expect(JSON.stringify(result)).toContain("ChatGPT");
+    claude = () => answer("Claude");
+    await Bun.sleep(1050);
+    expect(await ask(app, yes)).toBe("Claude");
+  });
+
+  test("when every route is out one limit error names the earliest known time, or none", async () => {
+    claude = () => declined("subscription_quota", 40);
+    chatgpt = () => declined("subscription_quota", 20);
+    const app = chain();
+    for (let round = 0; round < 2; round++) {
+      const error = await failure(app, yes);
+      expect(error).toBeInstanceOf(LimitReachedError);
+      expect(secondsLeft(error)).toBe(20);
+    }
+    expect(asked).toEqual({ claude: 1, chatgpt: 1 });
+    claude = chatgpt = () => declined("subscription_unavailable", undefined, 503);
+    const unknown = chain({ app: "unknown" });
+    for (let round = 0; round < 2; round++) {
+      const error = await failure(unknown, yes);
+      expect(error).toBeInstanceOf(LimitReachedError);
+      expect(error.retryAt).toBeUndefined();
+    }
+    expect(asked).toEqual({ claude: 2, chatgpt: 2 });
+  });
+
+  test("the app's own limit holds on the ChatGPT step too", async () => {
+    claude = () => declined("subscription_quota", 30);
+    const small = await failure(chain({ app: "small", tokens: 3000, output: 5000 }), { ...yes, maxTokens: 10 });
+    expect(small).toBeInstanceOf(LimitReachedError);
+    expect(secondsLeft(small)).toBe(30);
+    expect(asked).toEqual({ claude: 1, chatgpt: 0 });
+    const one = chain({ app: "one", requests: 1 });
+    expect(await ask(one, yes)).toBe("ChatGPT");
+    expect(await ask(one, yes)).toBe("LIMIT_REACHED");
+    chatgpt = () => declined("app_allowance", 90);
+    const used = await failure(chain({ app: "used" }), yes);
+    expect([used.code, used.relayReason, secondsLeft(used)]).toEqual(["LIMIT_REACHED", "app_allowance", 90]);
+  });
+
+  test("a prompt with an image waits for Claude", async () => {
+    const path = join(folder, "dot.png");
+    writeFileSync(path, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64"));
+    claude = () => declined("subscription_quota", 30);
+    const error: any = await chain().callLLM(<message role="user" attachments={[{ type: "image", path }]}>look</message>, { model: MODEL, ...yes }).catch((e) => e);
+    expect(error).toBeInstanceOf(LimitReachedError);
+    expect(asked).toEqual({ claude: 1, chatgpt: 0 });
+  });
+
+  test("an explicit refusal also holds when ChatGPT is the only subscription", async () => {
+    const app = createFailover({ app: "only", ledger: join(folder, "only.sqlite"), api: { limits: [{ windowMs: HOUR, usd: 0 }] },
+      subscription: { relayUrl: `${relay.url}/app`, relayKey: "relay-key", limits: [{ windowMs: HOUR, requests: 5 }],
+        responses: { model: "gpt-fixture", maxOutputTokens: 500 } } });
+    expect(await ask(app)).toBe("ChatGPT");
+    expect(await ask(app, { allowChatGPT: false })).toBe("LIMIT_REACHED");
+    expect(await ask(app, { allowChatGPT: () => false })).toBe("LIMIT_REACHED");
+    expect(asked.chatgpt).toBe(1);
+  });
+
+  test("a two-step setup ignores the permission and keeps its errors", async () => {
+    claude = () => declined("subscription_quota", 30);
+    const app = policy();
+    for (let round = 0; round < 2; round++) expect(await ask(app, yes)).toBe("HTTP_ERROR");
+    expect(asked).toEqual({ claude: 2, chatgpt: 0 });
+    expect(app.usage().subscriptionResting).toBeUndefined();
+  });
+
+  test("server settings add the ChatGPT step", async () => {
+    claude = () => declined("subscription_quota", 30);
+    const env = { JSX_AI_APP: "env", JSX_AI_LEDGER: join(folder, "env.sqlite"), JSX_AI_API_LIMITS: "0 usd/24h",
+      JSX_AI_RELAY_URL: relay.url, JSX_AI_RELAY_KEY: "relay-key", JSX_AI_SUBSCRIPTION_LIMITS: "20 requests/1h",
+      JSX_AI_CHATGPT_MODEL: "gpt-env", JSX_AI_CHATGPT_MAX_OUTPUT_TOKENS: "500", JSX_AI_CHATGPT_RELAY_URL: `${relay.url}/app` };
+    expect(await ask(failoverFromEnv({}, env), yes)).toBe("ChatGPT");
+    expect([api.seen.length, relay.seen.at(-1)!.body.model]).toEqual([0, "gpt-env"]);
+    const bad = [{ JSX_AI_CHATGPT_MODEL: "" }, { JSX_AI_CHATGPT_MAX_OUTPUT_TOKENS: "none" }, { JSX_AI_RELAY_URL: "" }, { JSX_AI_CHATGPT_RELAY_URL: "http://relay.example" },
+      { JSX_AI_RESPONSES_MODEL: "gpt-env", JSX_AI_RESPONSES_MAX_OUTPUT_TOKENS: "500" }];
+    for (const change of bad) expect(() => failoverFromEnv({}, { ...env, ...change })).toThrow("Failover");
+  });
+});

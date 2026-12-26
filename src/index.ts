@@ -190,10 +190,12 @@ export type {
 
 export { createFailover, failoverFromEnv } from "./failover";
 export type {
+  ChatGPTStep,
   Failover,
   FailoverEvent,
   FailoverOptions,
   FailoverRoute,
+  SubscriptionStep,
   FailoverUsage,
   FailoverWindow,
   FallbackReason,

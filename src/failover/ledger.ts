@@ -4,6 +4,8 @@ import { dirname } from "node:path";
 import { JsxAiError } from "../errors";
 
 export type FailoverRoute = "api" | "subscription";
+/** The two subscriptions behind the one subscription route. */
+export type SubscriptionStep = "claude" | "chatgpt";
 
 type SqlValue = string | number;
 interface Statement {
@@ -75,6 +77,8 @@ export class Ledger {
         output INTEGER NOT NULL, nano INTEGER NOT NULL)`);
       this.db.exec(`CREATE INDEX IF NOT EXISTS usage_window ON usage (app, route, at)`);
       this.db.exec(`CREATE TABLE IF NOT EXISTS resting (app TEXT PRIMARY KEY, until INTEGER NOT NULL)`);
+      this.db.exec(`CREATE TABLE IF NOT EXISTS paused (app TEXT NOT NULL, step TEXT NOT NULL, model TEXT NOT NULL,
+        until INTEGER NOT NULL, known INTEGER NOT NULL, PRIMARY KEY (app, step, model))`);
       this.sql(`DELETE FROM usage WHERE app = ? AND at < ?`).run(app, Date.now() - keepMs);
     });
   }
@@ -162,6 +166,31 @@ export class Ledger {
   wake(): boolean {
     if (this.restingUntil() === undefined) return false;
     return Number(this.sql(`DELETE FROM resting WHERE app = ?`).run(this.app).changes) > 0;
+  }
+
+  /** Set while this model must not be asked; known when the provider named the time itself. */
+  paused(step: "api" | SubscriptionStep, model: string): { until: number; known: boolean } | undefined {
+    const row = this.sql(`SELECT until, known FROM paused WHERE app = ? AND step = ? AND model = ? AND until > ?`)
+      .get(this.app, step, model, Date.now()) as { until: number; known: number } | null | undefined;
+    return row ? { until: row.until, known: row.known === 1 } : undefined;
+  }
+
+  pauses(): { step: SubscriptionStep; model: string; until: number }[] {
+    const rows = this.sql(`SELECT step, model, until FROM paused WHERE app = ? AND step <> 'api' AND until > ? ORDER BY step, model`)
+      .all(this.app, Date.now()) as { step: SubscriptionStep; model: string; until: number }[];
+    return rows.map(({ step, model, until }) => ({ step, model, until }));
+  }
+
+  pause(step: "api" | SubscriptionStep, model: string, until: number, known: boolean): void {
+    this.sql(`INSERT INTO paused (app, step, model, until, known) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (app, step, model) DO UPDATE SET until = excluded.until, known = excluded.known`)
+      .run(this.app, step, model, until, known ? 1 : 0);
+  }
+
+  /** True when this model answered again after a pause. A newer pause, set while it was answering, stays. */
+  resume(step: SubscriptionStep, model: string): boolean {
+    return Number(this.sql(`DELETE FROM paused WHERE app = ? AND step = ? AND model = ? AND until <= ?`)
+      .run(this.app, step, model, Date.now()).changes) > 0;
   }
 
   close(): void {

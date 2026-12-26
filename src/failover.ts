@@ -9,18 +9,19 @@ import {
   isJsxAiError,
   providerStreamError,
 } from "./errors";
-import { Ledger, type FailoverRoute, type LedgerLimit } from "./failover/ledger";
+import { Ledger, type FailoverRoute, type LedgerLimit, type SubscriptionStep } from "./failover/ledger";
 import { costNano, priceOf, worstCase, type ModelPrice, type TokenCount } from "./failover/prices";
 import { abortReason, errorMessage } from "./internal/errors";
 import { number, record } from "./internal/json";
 import { ROUTE_PROVIDER, type RouteCarrier } from "./internal/route";
-import { callLLM, callText, streamLLM, type CallOptions, type TextCallOptions, type TextMessage } from "./llm";
+import type { RequestOptions } from "./internal/transport";
+import { callLLM, callText, render, streamLLM, type CallOptions, type TextCallOptions, type TextMessage } from "./llm";
 import { AnthropicProvider } from "./providers/anthropic";
 import { ResponsesRelay, type ResponsesOptions } from "./providers/responses";
 import type { ProviderRequest } from "./providers/provider";
 import type { JsonObject, PreparedPrompt, ProviderResponse } from "./types";
 
-export type { FailoverRoute, ModelPrice, ResponsesOptions };
+export type { FailoverRoute, ModelPrice, ResponsesOptions, SubscriptionStep };
 
 /** The most this app may spend on the paid API in any period of windowMs. */
 export interface PaidLimit {
@@ -36,17 +37,26 @@ export interface SubscriptionLimit {
   tokens?: number;
 }
 
-export type FallbackReason = "credit_exhausted" | "api_limit";
+/** subscription_out: the Claude subscription is out of quota or unavailable. */
+export type FallbackReason = "credit_exhausted" | "api_limit" | "subscription_out";
 
 /** Never contains prompts, answers or keys. */
 export type FailoverEvent = { app: string; at: number } & (
   | { type: "usage"; route: FailoverRoute; model: string; inputTokens: number; outputTokens: number; usd: number;
       /** True when the real usage is unknown and the worst case was booked. */ estimated: boolean }
-  | { type: "fallback"; reason: FallbackReason; retryAt?: number }
-  | { type: "recovered" }
+  | { type: "fallback"; reason: FallbackReason; retryAt?: number;
+      /** Set when the call goes on from the Claude subscription to ChatGPT. */ to?: "chatgpt" }
+  | { type: "recovered";
+      /** The subscription that answers again; absent for the paid API. */ step?: SubscriptionStep }
   | { type: "limit_reached"; route: FailoverRoute; reason: FallbackReason; retryAt?: number }
   | { type: "ledger_error"; message: string }
 );
+
+/** ChatGPT after the Claude subscription, with the same relay key and the same subscription limits. */
+export interface ChatGPTStep extends ResponsesOptions {
+  /** The part of the address before /chatgpt/v1/responses. Default: subscription.relayUrl. */
+  relayUrl?: string;
+}
 
 export interface FailoverOptions {
   /** Identity the limits belong to. Set it in server configuration, never from a request. */
@@ -56,7 +66,7 @@ export interface FailoverOptions {
   /** Rest of the paid API after its credit ran out, before one call tries it again. Default: 10 minutes. */
   cooldownMs?: number;
   api: {
-    /** Optional only for a Responses relay with an explicit zero paid limit. */
+    /** Optional only when ChatGPT is configured and a paid limit is zero. */
     apiKey?: string;
     baseUrl?: string;
     limits: readonly PaidLimit[];
@@ -68,6 +78,8 @@ export interface FailoverOptions {
     relayUrl: string;
     /** Opt in to /chatgpt/v1/responses instead of /v1/messages. */
     responses?: ResponsesOptions;
+    /** Third step after Claude, only for calls with allowChatGPT. Not together with responses. */
+    chatgpt?: ChatGPTStep;
     /** The key itself, or relayKeyFile: a file only this app's account can read. */
     relayKey?: string;
     relayKeyFile?: string;
@@ -93,6 +105,8 @@ export interface FailoverUsage {
   at: number;
   /** When the paid API is tried again after its credit ran out. */
   apiRestingUntil?: number;
+  /** With subscription.chatgpt: the models that are not asked before until. */
+  subscriptionResting?: { step: SubscriptionStep; model: string; until: number }[];
   api: FailoverWindow[];
   subscription: FailoverWindow[];
 }
@@ -164,19 +178,26 @@ interface Books {
   settle(route: FailoverRoute, id: string, model: string, count: TokenCount): void;
 }
 
+/** Runs before a request is booked, and throws when this model must not be asked yet. */
+type Gate = (model: string) => void;
+
 /** One request on one route: books it before it is sent and settles it from the usage in the answer. */
 class RoutedProvider extends AnthropicProvider {
   /** The provider started to answer, so the request may have been billed. */
   began = false;
+  /** The refusal came inside an answer that had already started with status 200. */
+  late = false;
+  get delivered(): boolean { return this.began; }
   /** The reservation, until it is settled. */
   open?: { id: string; model: string };
   private readonly count: TokenCount = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
-  constructor(readonly route: FailoverRoute, baseUrl: string, private readonly books: Books) {
+  constructor(readonly route: FailoverRoute, baseUrl: string, private readonly books: Books, private readonly gate?: Gate) {
     super({ baseUrl });
   }
 
   override buildRequest(prepared: PreparedPrompt, model: string, apiKey: string): ProviderRequest {
+    this.gate?.(model);
     const request = super.buildRequest(prepared, model, apiKey);
     this.open = { id: this.books.reserve(this.route, model, request.body), model };
     return request;
@@ -185,7 +206,10 @@ class RoutedProvider extends AnthropicProvider {
   override parseResponse(data: unknown): ProviderResponse {
     const root = record(data);
     // A relay that had already started its answer reports a late refusal inside it.
-    if (root?.type === "error") throw providerStreamError(`anthropic ${this.route}`, root);
+    if (root?.type === "error") {
+      this.late = true;
+      throw providerStreamError(`anthropic ${this.route}`, root);
+    }
     this.start();
     if (this.read(root?.usage)) this.settle();
     return super.parseResponse(data);
@@ -193,6 +217,7 @@ class RoutedProvider extends AnthropicProvider {
 
   override parseStreamEvent(data: unknown): string {
     const root = record(data);
+    if (root?.type === "error") this.late = true;
     if (root?.type === "message_start") {
       this.start();
       this.read(record(root.message)?.usage);
@@ -230,9 +255,21 @@ class RoutedResponses extends ResponsesRelay {
   readonly route = "subscription";
   open?: { id: string; model: string };
 
-  constructor(url: string, config: ResponsesOptions, private readonly books: Books) { super(url, config); }
+  /** Some text of the answer reached the app. */
+  delivered = false;
+  get late(): boolean { return this.began; }
+
+  constructor(url: string, config: ResponsesOptions, private readonly books: Books, private readonly gate?: Gate) { super(url, config); }
+
+  override async *read(url: string, init: RequestInit, options?: RequestOptions): AsyncGenerator<string> {
+    for await (const delta of super.read(url, init, options)) {
+      this.delivered = true;
+      yield delta;
+    }
+  }
 
   override buildRequest(prepared: PreparedPrompt, model: string, key: string): ProviderRequest {
+    this.gate?.(model);
     const request = super.buildRequest(prepared, model, key);
     const output = number(request.body.max_output_tokens) ?? this.config.maxOutputTokens;
     this.open = { id: this.books.reserve(this.route, model, request.body, output), model };
@@ -253,6 +290,42 @@ class RoutedResponses extends ResponsesRelay {
 }
 
 type Attempt = RoutedProvider | RoutedResponses;
+
+/** This model of a subscription must not be asked yet. Nothing was sent. */
+class Resting extends Error {
+  constructor(readonly until: number, readonly known: boolean) { super("resting"); }
+}
+
+function saysRateLimit(error: HttpError): boolean {
+  try {
+    const root = record(JSON.parse(error.responseBody));
+    const detail = record(root?.error) ?? root;
+    return detail?.type === "rate_limit_error" || detail?.code === "rate_limit_error";
+  } catch {
+    return false;
+  }
+}
+
+/** True when the relay says, before any of the answer reached the app, that this subscription is out of quota or has no
+ * working sign-in. The app's own allowance, a busy app, an overload and every other failure are not that. */
+function subscriptionIsOut(provider: Attempt, error: unknown): error is HttpError {
+  if (!(error instanceof HttpError) || provider.delivered) return false;
+  if (error.relayReason) return ["subscription_quota", "subscription_reserve", "subscription_unavailable"].includes(error.relayReason);
+  // A relay that had already sent its headers can only name the refusal in the body.
+  return provider.late ? saysRateLimit(error) : error.status === 503;
+}
+
+function allowsChatGPT(call: CallOptions | undefined): boolean {
+  const allow = call?.allowChatGPT;
+  return (typeof allow === "function" ? allow() : allow) === true;
+}
+
+function responsesConfig(name: string, config: ResponsesOptions | undefined): ResponsesOptions | undefined {
+  if (!config) return undefined;
+  if (!/^[a-zA-Z0-9_.:-]+$/.test(config.model ?? "") || !Number.isSafeInteger(config.maxOutputTokens) || config.maxOutputTokens <= 0)
+    throw invalid(`${name} needs a model and a positive maxOutputTokens`);
+  return { ...config };
+}
 
 const NOT_CONNECTED = new Set(["ECONNREFUSED", "ConnectionRefused", "FailedToOpenSocket", "ENOTFOUND", "EAI_AGAIN"]);
 
@@ -283,8 +356,9 @@ function checkOptions(options?: CallOptions): void {
 
 /**
  * Model calls of one app with hard limits: the paid Anthropic API first, and the approved subscription relay only when
- * the credit is used up or the paid limit of the app is reached. Any other error reaches the caller unchanged, and
- * nothing is sent again once an answer has begun.
+ * the credit is used up or the paid limit of the app is reached. With subscription.chatgpt, a call that allows it goes on
+ * to ChatGPT when the Claude subscription is out. Any other error reaches the caller unchanged, and nothing is sent again
+ * once an answer has begun.
  */
 export function createFailover(options: FailoverOptions): Failover {
   const { app, onEvent } = options;
@@ -293,15 +367,20 @@ export function createFailover(options: FailoverOptions): Failover {
   const cooldownMs = options.cooldownMs ?? 600_000;
   if (!Number.isSafeInteger(cooldownMs) || cooldownMs <= 0) throw invalid(`cooldownMs must be positive`);
   if (!options.api) throw invalid(`api settings are missing`);
-  const responses = options.subscription?.responses && { ...options.subscription.responses };
-  if (responses && (!/^[a-zA-Z0-9_.:-]+$/.test(responses.model ?? "") || !Number.isSafeInteger(responses.maxOutputTokens) || responses.maxOutputTokens <= 0))
-    throw invalid(`subscription.responses needs a model and a positive maxOutputTokens`);
+  const responses = responsesConfig("subscription.responses", options.subscription?.responses);
+  const third = options.subscription?.chatgpt;
+  const chatgptConfig = responsesConfig("subscription.chatgpt", third);
+  if (responses && chatgptConfig) throw invalid(`set subscription.responses (ChatGPT instead of Claude) or subscription.chatgpt (after Claude), not both`);
+  const chatgpt = chatgptConfig && {
+    config: chatgptConfig,
+    url: address("subscription.chatgpt.relayUrl", third?.relayUrl ?? options.subscription!.relayUrl),
+  };
   const api = {
     key: options.api.apiKey?.trim(),
     url: address("api.baseUrl", options.api.baseUrl ?? "https://api.anthropic.com"),
     limits: ledgerLimits("api.limits", options.api.limits, ["usd"]),
   };
-  const relayOnly = !!responses && api.limits.some(limit => limit.nano === 0);
+  const relayOnly = !!(responses || chatgpt) && api.limits.some(limit => limit.nano === 0);
   if (!relayOnly && !api.key) throw invalid(`api.apiKey is missing`);
   const relay = options.subscription && {
     key: (options.subscription.relayKey ?? (options.subscription.relayKeyFile ? readKey(options.subscription.relayKeyFile) : "")).trim(),
@@ -309,7 +388,7 @@ export function createFailover(options: FailoverOptions): Failover {
     limits: ledgerLimits("subscription.limits", options.subscription.limits, ["requests", "tokens"]),
   };
   if (relay && !relay.key) throw invalid(`subscription.relayKey is missing`);
-  if (relay && (relay.url === api.url || relay.key === api.key)) throw invalid(`the relay must not be the paid API`);
+  if (relay && ([relay.url, chatgpt?.url].includes(api.url) || relay.key === api.key)) throw invalid(`the relay must not be the paid API`);
 
   const windows = [...api.limits, ...(relay?.limits ?? [])].map((limit) => limit.windowMs);
   const ledger = new Ledger(options.ledger, app, Math.max(31 * UNITS.d, ...windows));
@@ -405,12 +484,71 @@ export function createFailover(options: FailoverOptions): Failover {
     }
   }
 
-  async function* attempts<T>(call: CallOptions | undefined, run: Run<T>): AsyncGenerator<T> {
+  type Stop = (route: FailoverRoute, detail: string, at: number | undefined, from: unknown, relayReason?: string) => LimitReachedError;
+
+  /** The Claude subscription, then ChatGPT when this call allows it. Both count against the same limits of the app, so a
+   * limit or allowance that is used up ends the call. A subscription that is out rests until the time the relay named, or
+   * for a minute when it named none. */
+  async function* subscriptions<T>(call: CallOptions | undefined, run: Run<T>, paid: { detail: string; again: number | undefined },
+    stop: Stop, claudeOnly?: () => boolean): AsyncGenerator<T> {
+    const out = [paid.detail];
+    let times = [paid.again];
+    let last: unknown;
+    for (const step of ["claude", "chatgpt"] as const) {
+      // Permission is asked last, right before the text would be sent.
+      if (step === "chatgpt" && (!call?.allowChatGPT || claudeOnly?.() || !allowsChatGPT(call))) break;
+      let model = "";
+      const gate: Gate = (asked) => {
+        model = asked;
+        const pause = ledger.paused(step, asked);
+        if (pause) throw new Resting(pause.until, pause.known);
+        const claudeAgain = times.at(-1);
+        if (step === "chatgpt") emit({ type: "fallback", reason: "subscription_out", to: step, ...(claudeAgain === undefined ? {} : { retryAt: claudeAgain }) });
+      };
+      const provider = step === "claude"
+        ? new RoutedProvider("subscription", relay!.url, books, gate)
+        : new RoutedResponses(chatgpt!.url, chatgpt!.config, books, gate);
+      try {
+        yield* onRoute(provider, call, run);
+        quietly(() => {
+          if (ledger.resume(step, model)) emit({ type: "recovered", step });
+        });
+        return;
+      } catch (error) {
+        if (call?.signal?.aborted) throw error;
+        if (error instanceof LimitReachedError) {
+          out.push(error.detail);
+          // The relay's allowance covers both subscriptions, so Claude's own time no longer helps; a local limit may only
+          // be too small for the larger ChatGPT booking.
+          if (error.relayReason) times = [paid.again, error.retryAt];
+          else times.push(error.retryAt);
+          last = error;
+          break;
+        }
+        if (error instanceof Resting) times.push(error.known ? error.until : undefined);
+        else if (subscriptionIsOut(provider, error)) {
+          const now = Date.now();
+          const named = error.retryAt !== undefined && error.retryAt > now ? error.retryAt : undefined;
+          quietly(() => ledger.pause(step, model, named ?? now + Math.min(cooldownMs, 60_000), named !== undefined));
+          times.push(named);
+          last = error;
+        } else throw error;
+        out.push(`the ${step === "claude" ? "Claude" : "ChatGPT"} subscription is out of quota or unavailable`);
+      }
+    }
+    const known = times.filter((at): at is number => at !== undefined);
+    const relayReason = last instanceof LimitReachedError || last instanceof HttpError ? last.relayReason : undefined;
+    throw stop("subscription", out.join(", "), known.length ? Math.min(...known) : undefined, last, relayReason);
+  }
+
+  async function* attempts<T>(call: CallOptions | undefined, run: Run<T>, claudeOnly?: () => boolean): AsyncGenerator<T> {
     checkOptions(call);
     let reason: FallbackReason = relayOnly ? "api_limit" : "credit_exhausted";
-    let retryAt = relayOnly ? undefined : ledger.claimPaid(cooldownMs);
+    const resting = relayOnly ? undefined : ledger.claimPaid(cooldownMs);
+    // With the ChatGPT step an app hears only times a provider or a limit named, never our own cooldown.
+    let retryAt = resting !== undefined && chatgpt ? ledger.paused("api", "")?.until : resting;
     let cause: unknown;
-    if (!relayOnly && retryAt === undefined) {
+    if (!relayOnly && resting === undefined) {
       const provider = new RoutedProvider("api", api.url, books);
       try {
         yield* onRoute(provider, call, run);
@@ -421,36 +559,48 @@ export function createFailover(options: FailoverOptions): Failover {
           reason = "api_limit";
           retryAt = error.retryAt;
         } else if (isCreditExhausted(error) || (error instanceof HttpError && error.status === 401)) {
-          const until = (retryAt = Date.now() + cooldownMs);
-          quietly(() => ledger.rest(until));
+          const now = Date.now(), at = (error as HttpError).retryAt;
+          const named = chatgpt && at !== undefined && at > now ? at : undefined;
+          const until = named ?? now + cooldownMs;
+          quietly(() => {
+            ledger.rest(until);
+            if (named !== undefined) ledger.pause("api", "", named, true);
+          });
+          retryAt = chatgpt ? named : until;
         } else throw error;
         cause = error;
       }
     }
 
-    const stop = (route: FailoverRoute, detail: string, at: number | undefined, from: unknown) => {
+    const stop: Stop = (route, detail, at, from, relayReason) => {
       emit({ type: "limit_reached", route, reason, ...(at === undefined ? {} : { retryAt: at }) });
-      return new LimitReachedError(app, route, detail, at, { cause: from });
+      return new LimitReachedError(app, route, detail, at, { cause: from }, relayReason);
     };
     const paid = reason === "api_limit" ? "paid API limit is reached" : "paid API credit is used up";
     if (!relay) throw stop("api", paid, retryAt, cause);
     emit({ type: "fallback", reason, ...(retryAt === undefined ? {} : { retryAt }) });
+    if (chatgpt) {
+      yield* subscriptions(call, run, { detail: paid, again: retryAt }, stop, claudeOnly);
+      return;
+    }
+    // Without the option a ChatGPT-only setup works as before; an explicit refusal always holds.
+    if (responses && call?.allowChatGPT !== undefined && !allowsChatGPT(call))
+      throw stop("subscription", `${paid} and this call does not allow ChatGPT`, retryAt, cause);
     try {
       const provider = responses ? new RoutedResponses(relay.url, responses, books) : new RoutedProvider("subscription", relay.url, books);
       yield* onRoute(provider, call, run);
     } catch (error) {
       if (!(error instanceof LimitReachedError)) throw error;
       const times = [retryAt, error.retryAt].filter((at): at is number => at !== undefined);
-      const limit = stop("subscription", `${paid} and ${error.detail}`, times.length ? Math.min(...times) : undefined, error);
-      throw error.relayReason ? new LimitReachedError(app, "subscription", limit.detail, limit.retryAt, { cause: error }, error.relayReason) : limit;
+      throw stop("subscription", `${paid} and ${error.detail}`, times.length ? Math.min(...times) : undefined, error, error.relayReason);
     }
   }
 
-  async function once<T>(call: CallOptions | undefined, run: (options: CallOptions) => Promise<T>): Promise<T> {
+  async function once<T>(call: CallOptions | undefined, run: (options: CallOptions) => Promise<T>, claudeOnly?: () => boolean): Promise<T> {
     const results: T[] = [];
     for await (const result of attempts(call, async function* (routed) {
       yield await run(routed);
-    })) results.push(result);
+    }, claudeOnly)) results.push(result);
     return results[0]!;
   }
 
@@ -480,7 +630,9 @@ export function createFailover(options: FailoverOptions): Failover {
 
   return {
     app,
-    callLLM: (tree, call) => once(call, (routed) => callLLM(tree, routed)),
+    // The ChatGPT route takes no images, so such a prompt waits for Claude.
+    callLLM: (tree, call) => once(call, (routed) => callLLM(tree, routed),
+      () => render(tree).messages.some((message) => message.attachments?.length)),
     callText: ((...args: TextArguments) => {
       const { messages, call } = textCall(args);
       return once(call, (routed) => callText(messages, routed));
@@ -498,6 +650,7 @@ export function createFailover(options: FailoverOptions): Failover {
         ...(until !== undefined ? { apiRestingUntil: until } : {}),
         api: report("api", api.limits, now),
         subscription: relay ? report("subscription", relay.limits, now) : [],
+        ...(chatgpt ? { subscriptionResting: ledger.pauses() } : {}),
       };
     },
     close: () => ledger.close(),
@@ -514,7 +667,8 @@ function limitsFromEnv(name: string, text: string) {
 }
 
 /** The same policy from server settings: JSX_AI_APP, JSX_AI_LEDGER, ANTHROPIC_API_KEY, JSX_AI_API_LIMITS and, for the
- * fallback, JSX_AI_RELAY_URL, JSX_AI_RELAY_KEY, JSX_AI_SUBSCRIPTION_LIMITS. JSX_AI_COOLDOWN_MS is optional. */
+ * fallback, JSX_AI_RELAY_URL, JSX_AI_RELAY_KEY, JSX_AI_SUBSCRIPTION_LIMITS. JSX_AI_CHATGPT_MODEL and
+ * JSX_AI_CHATGPT_MAX_OUTPUT_TOKENS add ChatGPT after Claude. JSX_AI_COOLDOWN_MS is optional. */
 export function failoverFromEnv(
   extra: Pick<FailoverOptions, "onEvent"> = {},
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -526,13 +680,15 @@ export function failoverFromEnv(
   };
   const responses = ["JSX_AI_RESPONSES_MODEL", "JSX_AI_RESPONSES_MAX_OUTPUT_TOKENS", "JSX_AI_RESPONSES_SEND_MAX_OUTPUT_TOKENS"]
     .some(name => env[name]?.trim());
-  const usesRelay = responses || ["JSX_AI_RELAY_URL", "JSX_AI_RELAY_KEY", "JSX_AI_RELAY_KEY_FILE", "JSX_AI_SUBSCRIPTION_LIMITS"].some((name) => env[name]?.trim());
+  const chatgpt = ["JSX_AI_CHATGPT_MODEL", "JSX_AI_CHATGPT_MAX_OUTPUT_TOKENS", "JSX_AI_CHATGPT_RELAY_URL", "JSX_AI_CHATGPT_SEND_MAX_OUTPUT_TOKENS"]
+    .some(name => env[name]?.trim());
+  const usesRelay = responses || chatgpt || ["JSX_AI_RELAY_URL", "JSX_AI_RELAY_KEY", "JSX_AI_RELAY_KEY_FILE", "JSX_AI_SUBSCRIPTION_LIMITS"].some((name) => env[name]?.trim());
   return createFailover({
     app: need("JSX_AI_APP"),
     ledger: need("JSX_AI_LEDGER"),
     ...(env.JSX_AI_COOLDOWN_MS?.trim() ? { cooldownMs: Number(env.JSX_AI_COOLDOWN_MS) } : {}),
     api: {
-      apiKey: responses ? env.ANTHROPIC_API_KEY : need("ANTHROPIC_API_KEY"),
+      apiKey: responses || chatgpt ? env.ANTHROPIC_API_KEY : need("ANTHROPIC_API_KEY"),
       limits: limitsFromEnv("JSX_AI_API_LIMITS", need("JSX_AI_API_LIMITS")) as PaidLimit[],
     },
     ...(usesRelay ? { subscription: {
@@ -541,6 +697,12 @@ export function failoverFromEnv(
         model: need("JSX_AI_RESPONSES_MODEL"),
         maxOutputTokens: Number(need("JSX_AI_RESPONSES_MAX_OUTPUT_TOKENS")),
         sendMaxOutputTokens: env.JSX_AI_RESPONSES_SEND_MAX_OUTPUT_TOKENS?.trim() === "true",
+      } } : {}),
+      ...(chatgpt ? { chatgpt: {
+        model: need("JSX_AI_CHATGPT_MODEL"),
+        maxOutputTokens: Number(need("JSX_AI_CHATGPT_MAX_OUTPUT_TOKENS")),
+        sendMaxOutputTokens: env.JSX_AI_CHATGPT_SEND_MAX_OUTPUT_TOKENS?.trim() === "true",
+        ...(env.JSX_AI_CHATGPT_RELAY_URL?.trim() ? { relayUrl: env.JSX_AI_CHATGPT_RELAY_URL.trim() } : {}),
       } } : {}),
       ...(env.JSX_AI_RELAY_KEY_FILE?.trim() ? { relayKeyFile: env.JSX_AI_RELAY_KEY_FILE.trim() } : { relayKey: need("JSX_AI_RELAY_KEY") }),
       limits: limitsFromEnv("JSX_AI_SUBSCRIPTION_LIMITS", need("JSX_AI_SUBSCRIPTION_LIMITS")),

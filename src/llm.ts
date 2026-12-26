@@ -58,6 +58,9 @@ export { listProviders, listStrategies, registerProvider, registerStrategy };
 export type LLMRuntime = RuntimeName;
 
 export interface CallOptions extends RequestOptions {
+  /** Only for createFailover: whether this text may go to ChatGPT. A function is asked right before sending. Default: no
+   * for the step after Claude (subscription.chatgpt), yes when ChatGPT is the only subscription (subscription.responses). */
+  allowChatGPT?: boolean | (() => boolean);
   provider?: ProviderName;
   /** Execution backend. Defaults to JSX_AI_RUNTIME, then "api". */
   runtime?: LLMRuntime;
@@ -76,6 +79,9 @@ export interface TextMessage {
 }
 
 export interface TextCallOptions extends RequestOptions {
+  /** Only for createFailover: whether this text may go to ChatGPT. A function is asked right before sending. Default: no
+   * for the step after Claude (subscription.chatgpt), yes when ChatGPT is the only subscription (subscription.responses). */
+  allowChatGPT?: boolean | (() => boolean);
   provider?: ProviderName;
   runtime?: LLMRuntime;
   /** Optional model override for the messages-first callText/streamLLM overloads. */

@@ -17,3 +17,4 @@ game-output
 # Build output (npm run build; published via prepack)
 dist/
 out
+answer.mp3

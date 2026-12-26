@@ -14,5 +14,5 @@ it("examples/fish-voice.tsx --check prints the Fish Audio configuration without 
     stderr: "pipe",
   });
   expect(result.exitCode).toBe(0);
-  expect(result.stdout.toString().trim()).toBe("fish tts=s2.1-pro-free asr=transcribe-2-pro key=set");
+  expect(result.stdout.toString().trim()).toBe("fish tts=s3-pro-free asr=transcribe-2-pro key=set");
 });

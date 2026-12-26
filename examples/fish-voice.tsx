@@ -24,8 +24,8 @@ import { callLLM } from "../src/index";
 
 const FISH = "https://api.fish.audio/v1";
 const key = process.env.FISH_API_KEY;
-// s2.1-pro-free needs no credit; drama-3 is Fish Audio's expressive paid voice.
-const ttsModel = process.env.FISH_TTS_MODEL ?? "s2.1-pro-free";
+// s3-pro-free needs no credit; drama-3 is Fish Audio's expressive paid voice.
+const ttsModel = process.env.FISH_TTS_MODEL ?? "s3-pro-free";
 const asrModel = process.env.FISH_ASR_MODEL ?? "transcribe-2-pro";
 
 const args = process.argv.slice(2);

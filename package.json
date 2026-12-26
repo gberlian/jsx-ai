@@ -1,6 +1,6 @@
 {
   "name": "jsx-ai",
-  "version": "0.24.1",
+  "version": "0.24.2",
   "description": "Composable JSX for structured LLM calls, tools, and agent loops across provider APIs and Codex",
   "type": "module",
   "main": "./dist/index.js",
@@ -41,7 +41,8 @@
     "example:own-login": "bun run examples/own-login.tsx",
     "example:streaming": "bun run examples/streaming-agent.tsx",
     "example:text-stream": "bun run examples/text-stream.ts",
-    "example:fish": "bun run examples/fish-voice.tsx",
+    "example:fish": "bun run examples/fish-speak.tsx",
+    "example:fish-voice": "bun run examples/fish-voice.tsx",
     "example:image": "bun run examples/codex-image-agent.tsx",
     "example:stagehand": "bun run examples/stagehand-v4-codex-agent.tsx",
     "example:browser": "bun run examples/stagehand-v4-codex-agent.tsx",

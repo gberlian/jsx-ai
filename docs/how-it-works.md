@@ -44,6 +44,20 @@ jsx-ai turns a JSX prompt into a model request and returns text, tool calls and 
 
 ![[../src/failover.ts#failoverFromEnv]]
 
+## Voice with Fish Audio
+
+### One spoken answer
+
+![[../examples/fish-speak.tsx#L1-L24]]
+
+### The voice agent
+
+![[../examples/fish-voice.tsx#speak]]
+
+![[../examples/fish-voice.tsx#transcribe]]
+
+![[../examples/fish-voice.tsx#Moment]]
+
 ## ChatGPT login
 
 ![[codex-direct.md]]

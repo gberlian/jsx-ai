@@ -78,13 +78,52 @@ Configure TypeScript JSX:
 
 ---
 
+## Speak an answer with Fish Audio
+
+The model writes an answer and [Fish Audio](https://fish.audio) speaks it into `answer.mp3`. `FISH_API_KEY` is the one key this example adds: the model uses your [login](#quick-start-with-your-own-login) or [runtime](#choose-a-runtime-once). The voice model `s3-pro-free` costs nothing within Fish Audio's fair-use limits. Speech recognition and a voice agent that thinks while the person speaks are in the full example, [`examples/fish-voice.tsx`](examples/fish-voice.tsx).
+
+```bash
+export FISH_API_KEY=...       # from https://fish.audio
+export JSX_AI_RUNTIME=codex   # ChatGPT login; other runtimes are below
+bun run example:fish          # in a clone of this repository, after bun install
+```
+
+```tsx
+// @jsxImportSource jsx-ai
+import { callLLM } from "jsx-ai";
+
+const key = process.env.FISH_API_KEY;
+if (!key) throw new Error("Set FISH_API_KEY (from https://fish.audio)");
+
+// 1. The model writes the answer.
+const answer = await callLLM(
+  <>
+    <system>You are heard, not read: answer in one or two short spoken sentences.</system>
+    <message role="user">{process.argv[2] ?? "Why is the sky blue?"}</message>
+  </>,
+);
+
+// 2. Fish Audio speaks it.
+const speech = await fetch("https://api.fish.audio/v1/tts", {
+  method: "POST",
+  headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", model: "s3-pro-free" },
+  body: JSON.stringify({ text: answer.text, format: "mp3" }),
+});
+if (!speech.ok) throw new Error(`Fish Audio: ${speech.status} ${await speech.text()}`);
+
+await Bun.write("answer.mp3", await speech.arrayBuffer());
+console.log(`${answer.text}\n\nSaved to answer.mp3`);
+```
+
+---
+
 ## Quick start with your own login
 
 No API key needed: the same agent program, [`examples/own-login.tsx`](examples/own-login.tsx) (one `add` tool, one system line, `runAgent()`), runs on a Claude Code login or a ChatGPT/Codex login. Run these from a clone of this repository after `bun install`.
 
 ### Claude (Claude Code login)
 
-1. Log in with Claude Code once: run `claude` and use `/login`. This writes the login to `~/.claude/.credentials.json`.
+1. Log in with Claude Code once: run `claude` and use `/login`. On Linux and Windows this writes the login to `~/.claude/.credentials.json`. On macOS Claude Code normally keeps it in the Keychain, which jsx-ai does not read: use the Codex login or an API key there.
 2. Set `JSX_AI_ANTHROPIC_AUTH=claude-code` and call with a Claude model. jsx-ai then reads `claudeAiOauth.accessToken` from that file on every call (so Claude Code's own refreshes apply; `JSX_AI_CLAUDE_CREDENTIALS` points elsewhere). It sends that token as `Authorization: Bearer …` with the headers `anthropic-beta: claude-code-20250219,oauth-2025-04-20` and `x-app: cli` instead of `x-api-key`. Anthropic accepts this token only when the system prompt starts with `You are Claude Code, Anthropic's official CLI for Claude.`, so jsx-ai sends that line as the first system block and your own system prompt as the next one. There is no default Claude model: pass `--model` or set `JSX_AI_MODEL`.
 3. Optional: `JSX_AI_ANTHROPIC_BASE_URL` sends the calls through a relay, e.g. `http://127.0.0.1:5190/anthropic`.
 
@@ -936,6 +975,7 @@ bun run example:runtime
 bun run example:text-stream
 bun run example:streaming
 bun run example:fish
+bun run example:fish-voice
 bun run example:image
 bun run example:browserbase
 bun run example:game
@@ -959,9 +999,13 @@ Small runtime-neutral text example using `streamLLM(messages)`. Under Codex it p
 
 Practical structured-agent UI using one ordered `onEvent` stream: `text_delta` for assistant words, `tool_progress` for a tool/field being prepared, and atomic `tool_start` / `tool_end` for actual host execution. The example counts generated content characters without printing the tool payload itself.
 
+### `examples/fish-speak.tsx`
+
+The shortest voice example: one model answer, spoken by Fish Audio into `answer.mp3`. Pass your own question with `bun run example:fish "Why do cats purr?"`. See [Speak an answer with Fish Audio](#speak-an-answer-with-fish-audio).
+
 ### `examples/fish-voice.tsx`
 
-Voice with [Fish Audio](https://fish.audio) in one file: text to speech, speech recognition, and a loop in which the model is called again and again over the words the person has said so far. The model never answers with text: `prepare` writes a line and its voice is made at once, while the person is still speaking; `drop` discards a line that no longer fits; `say` speaks a prepared line, or a new one, once the person has stopped. Every call sees the lines already prepared. Needs `FISH_API_KEY`; the default voice model `s2.1-pro-free` needs no credit (`FISH_TTS_MODEL`, `FISH_ASR_MODEL` and `FISH_VOICE_ID` change the models and the voice). `--listen <recording>` takes the words from a recording, `--check` prints the configuration without a call. The spoken line is saved to `out/fish-voice.mp3`.
+Voice with [Fish Audio](https://fish.audio) in one file: text to speech, speech recognition, and a loop in which the model is called again and again over the words the person has said so far. The model never answers with text: `prepare` writes a line and its voice is made at once, while the person is still speaking; `drop` discards a line that no longer fits; `say` speaks a prepared line, or a new one, once the person has stopped. Every call sees the lines already prepared. Needs `FISH_API_KEY`; the default voice model `s3-pro-free` needs no credit (`FISH_TTS_MODEL`, `FISH_ASR_MODEL` and `FISH_VOICE_ID` change the models and the voice). `--listen <recording>` takes the words from a recording, `--check` prints the configuration without a call. The spoken line is saved to `out/fish-voice.mp3`.
 
 ### `examples/codex-image-agent.tsx`
 
@@ -1114,6 +1158,8 @@ example:skills   skill discovery/resolution
 example:runtime      recommended runtime-neutral host-tool agent
 example:text-stream  visible assistant text-delta stream (API or Codex)
 example:streaming    practical streamed agent UI: text deltas + atomic tools
+example:fish         a model answer spoken by Fish Audio
+example:fish-voice   voice agent that thinks while the person speaks
 example:image        Codex built-in image generation + visual self-review
 example:browserbase  Codex visual QA through Browserbase + Playwright screenshots
 example:game         multi-phase observable game-building agent
